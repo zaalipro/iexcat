@@ -191,8 +191,11 @@ defmodule Iexcat.Voice.SessionServer do
   defp client_event(:turn_start, %{ears: nil} = s), do: s |> stop_reply() |> begin_ears()
   defp client_event(:turn_start, s), do: s
 
-  defp client_event({:audio, pcm}, %{ears: ears} = s) when ears != nil,
-    do: %{s | ears: Ears.audio(ears, pcm)}
+  # A turn that reaches the Ears' 60 s cap ends as if turn_end had arrived.
+  defp client_event({:audio, pcm}, %{ears: ears} = s) when ears != nil do
+    s = %{s | ears: Ears.audio(ears, pcm)}
+    if Ears.full?(s.ears), do: end_user_turn(s), else: s
+  end
 
   defp client_event({:audio, _pcm}, s), do: s
   defp client_event(:turn_end, %{ears: nil} = s), do: s

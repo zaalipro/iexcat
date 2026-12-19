@@ -13,6 +13,9 @@ defmodule Iexcat.Voice.Ears do
   -50 dBFS (digital silence, a muted mic), returns `""` without a request:
   Whisper turns silence into "Thank you." and similar.
 
+  A turn holds at most 60 s of audio; later audio is dropped and `full?/1`
+  turns true, so a turn whose end never comes can't grow without bound.
+
   Call `begin/2` at the start of every turn and `finish/1` or `cancel/1` at
   its end.
   """
@@ -25,6 +28,7 @@ defmodule Iexcat.Voice.Ears do
   # ElevenLabs refuses a commit with under 0.3 s of audio, and Groq refuses
   # very short clips, so a shorter turn counts as empty: no request at all.
   @min_bytes div(@rate * 2 * 3, 10)
+  @max_bytes @rate * 2 * 60
   @commit_timeout 10_000
   @default_stt_model "scribe_v2_realtime"
   # Peak sample level (of 32767) at or below which a turn counts as silent.
@@ -52,19 +56,37 @@ defmodule Iexcat.Voice.Ears do
   end
 
   def begin(%{"ears" => ears}, _notify) do
-    %{provider: :groq, model: ears["model"], language: ears["language"], pcm: [], loud: false}
+    %{
+      provider: :groq,
+      model: ears["model"],
+      language: ears["language"],
+      pcm: [],
+      bytes: 0,
+      loud: false
+    }
   end
 
   @spec audio(ears_state(), binary()) :: ears_state()
-  def audio(%{provider: :groq, pcm: pcm} = state, chunk),
-    do: %{state | pcm: [pcm, chunk], loud: state.loud or loud?(chunk)}
+  def audio(%{bytes: bytes} = state, chunk) when bytes < @max_bytes do
+    chunk = binary_part(chunk, 0, min(byte_size(chunk), @max_bytes - bytes))
+    state = %{state | bytes: bytes + byte_size(chunk), loud: state.loud or loud?(chunk)}
 
-  def audio(%{provider: :elevenlabs, relay: relay} = state, chunk) do
-    send(relay, {:audio, chunk})
-    %{state | bytes: state.bytes + byte_size(chunk), loud: state.loud or loud?(chunk)}
+    case state do
+      %{provider: :groq, pcm: pcm} ->
+        %{state | pcm: [pcm, chunk]}
+
+      %{provider: :elevenlabs, relay: relay} ->
+        send(relay, {:audio, chunk})
+        state
+    end
   end
 
   def audio(state, _chunk), do: state
+
+  @doc "Whether the turn holds its maximum of 60 s of audio."
+  @spec full?(ears_state()) :: boolean()
+  def full?(%{bytes: bytes}), do: bytes >= @max_bytes
+  def full?(_state), do: false
 
   @spec finish(ears_state()) :: {:ok, String.t()} | {:error, ProviderError.t()}
   def finish(%{error: error}), do: {:error, error}

@@ -109,6 +109,21 @@ defmodule IexcatWeb.VoiceChannelTest do
     assert Sessions.transcript(session.id) == []
   end
 
+  # A VAD stuck on background noise never sends turn_end. Silence keeps this
+  # free of provider calls: the capped turn ends as an empty one.
+  test "a turn without turn_end ends by itself after 60 s of audio",
+       %{socket: socket, topic: topic, session: session} do
+    channel = start_talking(socket, topic)
+    silence = :binary.copy(<<0, 0>>, div(@frame, 2))
+
+    push(channel, "turn_start", %{})
+    for _ <- 1..610, do: push(channel, "audio", {:binary, silence})
+
+    assert_push "state", %{state: "thinking"}, 5_000
+    assert_push "state", %{state: "listening"}, 5_000
+    assert Sessions.transcript(session.id) == []
+  end
+
   @tag :groq
   test "talking again while thinking merges into one user turn",
        %{socket: socket, topic: topic, session: session} do
