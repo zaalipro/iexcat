@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# git push authenticated with CLAUDE_GIT_TOKEN only: no credential helpers, no GH_TOKEN, no stored gh login.
+set -euo pipefail
+: "${CLAUDE_GIT_TOKEN:?CLAUDE_GIT_TOKEN is not set}"
+AUTH=$(printf 'x-access-token:%s' "$CLAUDE_GIT_TOKEN" | base64 -w0)
+exec env -u GH_TOKEN -u GITHUB_TOKEN GIT_TERMINAL_PROMPT=0 \
+  GIT_CONFIG_COUNT=2 \
+  GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0= \
+  GIT_CONFIG_KEY_1=http.https://github.com/.extraheader GIT_CONFIG_VALUE_1="AUTHORIZATION: basic $AUTH" \
+  git push "$@"
