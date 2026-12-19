@@ -23,7 +23,7 @@ defmodule Iexcat.Voice.Mouth do
   @doc "Speaks one piece of text (at most `max_chars/1`), calling `on_audio` with each PCM16 chunk."
   @spec speak(map(), String.t(), on_audio()) :: :ok | {:error, ProviderError.t()}
   def speak(%{"mouth" => %{"provider" => "groq"} = mouth}, text, on_audio) do
-    with {:ok, key} <- key("groq", :groq),
+    with {:ok, key} <- key(mouth, :groq),
          {:ok, %{pcm: pcm, rate: rate}} <-
            Groq.speak(key, text, mouth["groq_model"], mouth["groq_voice"]) do
       on_audio.(rate, pcm)
@@ -32,7 +32,7 @@ defmodule Iexcat.Voice.Mouth do
   end
 
   def speak(%{"mouth" => mouth}, text, on_audio) do
-    with {:ok, key} <- key("elevenlabs", :elevenlabs),
+    with {:ok, key} <- key(mouth, :elevenlabs),
          {:ok, voice_id} <- voice_id(key, mouth["voice_id"]) do
       ElevenLabs.speak_stream(
         key,
@@ -74,11 +74,20 @@ defmodule Iexcat.Voice.Mouth do
   def resolve_voice(%{"mouth" => %{"provider" => "groq"}} = settings), do: {:ok, settings}
 
   def resolve_voice(%{"mouth" => mouth} = settings) do
-    with {:ok, key} <- key("elevenlabs", :elevenlabs),
+    with {:ok, key} <- key(mouth, :elevenlabs),
          {:ok, voice_id} <- voice_id(key, mouth["voice_id"]) do
       {:ok, put_in(settings, ["mouth", "voice_id"], voice_id)}
     end
   end
+
+  @doc """
+  Reads the Mouth's key once into `settings["mouth"]["key"]`, which `speak/3`
+  and `resolve_voice/1` then use instead of reading the database. For a
+  process that may be killed mid-speech; never store the result.
+  """
+  @spec with_key(map()) :: map()
+  def with_key(%{"mouth" => mouth} = settings),
+    do: put_in(settings, ["mouth", "key"], Settings.get_secret(secret_name(provider(mouth))))
 
   defp voice_id(_key, id) when is_binary(id) and id != "", do: {:ok, id}
 
@@ -98,8 +107,13 @@ defmodule Iexcat.Voice.Mouth do
     end
   end
 
-  defp key(name, provider) do
-    case Settings.get_secret(name) do
+  defp provider(%{"provider" => "groq"}), do: :groq
+  defp provider(_mouth), do: :elevenlabs
+
+  defp secret_name(provider), do: Atom.to_string(provider)
+
+  defp key(mouth, provider) do
+    case Map.get_lazy(mouth, "key", fn -> Settings.get_secret(secret_name(provider)) end) do
       key when is_binary(key) and key != "" ->
         {:ok, key}
 

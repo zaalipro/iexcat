@@ -132,7 +132,13 @@ defmodule Iexcat.Voice.SessionServer do
 
   def handle_cast({:client, _from, _event}, s), do: {:noreply, s}
 
+  # The tool already ran, so its row is kept even if the turn has moved on.
   @impl true
+  def handle_info({:turn, _turn, {:tool_message, attrs}}, s) do
+    {:ok, _} = Sessions.add_message(s.session_id, attrs)
+    {:noreply, s}
+  end
+
   def handle_info({:turn, turn, event}, %{turn: turn, reply: %{}} = s),
     do: {:noreply, turn_event(event, s)}
 
@@ -242,9 +248,32 @@ defmodule Iexcat.Voice.SessionServer do
 
   defp blank?(text), do: not String.match?(text, ~r/[\p{L}\p{N}]/u)
 
+  # Everything the reply needs from the database is read here: the task may be
+  # killed at any moment, and a process killed mid-query takes its database
+  # connection down with it.
   defp start_reply(s, user_message) do
     turn = s.turn + 1
-    ctx = %{server: self(), turn: turn, session_id: s.session_id, settings: s.settings}
+    session = Sessions.get_session!(s.session_id)
+    project = Projects.get_project!(session.project_id)
+    settings = Mouth.with_key(s.settings)
+
+    request = %Request{
+      system: Prompt.system(project, session),
+      messages: Prompt.messages(session.id),
+      tools: if(settings["memory"]["enabled"], do: Tools.definitions(), else: []),
+      effort: settings["brain"]["effort"]
+    }
+
+    ctx = %{
+      server: self(),
+      turn: turn,
+      session_id: s.session_id,
+      settings: settings,
+      project: project,
+      brain: brain_config(settings),
+      request: request
+    }
+
     task = Task.async(fn -> run_reply(ctx) end)
 
     reply = %{
@@ -396,28 +425,12 @@ defmodule Iexcat.Voice.SessionServer do
   ## The reply task (one per turn, killed on interrupt)
 
   defp run_reply(ctx) do
-    session = Sessions.get_session!(ctx.session_id)
-    project = Projects.get_project!(session.project_id)
-
     with {:ok, settings} <- Mouth.resolve_voice(ctx.settings) do
-      ctx =
-        Map.merge(ctx, %{
-          settings: settings,
-          project: project,
-          brain: brain_config(settings),
-          max: Mouth.max_chars(settings)
-        })
-
+      ctx = Map.merge(ctx, %{settings: settings, max: Mouth.max_chars(settings)})
       Process.put(@speech, %{buf: "", idx: 0, acked: 0})
+      flags = %{continued: false, compacted: false}
 
-      request = %Request{
-        system: Prompt.system(project, session),
-        messages: Prompt.messages(session.id),
-        tools: if(settings["memory"]["enabled"], do: Tools.definitions(), else: []),
-        effort: settings["brain"]["effort"]
-      }
-
-      with {:ok, usage, ctx} <- converse(ctx, request, %{continued: false, compacted: false}) do
+      with {:ok, usage, ctx} <- converse(ctx, ctx.request, flags) do
         send(ctx.server, {:turn, ctx.turn, :replied})
         compact_if_due(ctx, usage)
       end
@@ -515,15 +528,15 @@ defmodule Iexcat.Voice.SessionServer do
         {:error, reason} -> {reason, nil}
       end
 
-    {:ok, _} =
-      Sessions.add_message(ctx.session_id, %{
-        role: "tool",
-        tool_name: call.name,
-        tool_args: call.arguments,
-        tool_call_id: call.id,
-        content: content
-      })
+    message = %{
+      role: "tool",
+      tool_name: call.name,
+      tool_args: call.arguments,
+      tool_call_id: call.id,
+      content: content
+    }
 
+    send(ctx.server, {:turn, ctx.turn, {:tool_message, message}})
     if toast, do: send(ctx.server, {:turn, ctx.turn, {:toast, toast}})
     %{role: :tool, tool_call_id: call.id, name: call.name, content: content}
   end

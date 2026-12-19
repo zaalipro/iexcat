@@ -110,6 +110,28 @@ defmodule IexcatWeb.VoiceChannelTest do
   end
 
   @tag :groq
+  test "talking again while thinking merges into one user turn",
+       %{socket: socket, topic: topic, session: session} do
+    channel = start_talking(socket, topic)
+    say(channel, "What is two plus two? Answer in one short sentence.")
+    assert_push "state", %{state: "thinking"}, 5_000
+
+    # The server is still transcribing the first turn, so this turn_start
+    # reaches it while the reply is thinking, before any audio.
+    say(channel, "Front, center.")
+    assert_push "state", %{state: "listening"}, 5_000
+    assert_push "state", %{state: "thinking"}, 5_000
+    assert_push "audio", {:binary, <<turn::32, 0::16, _::binary>>}, @reply_timeout
+    play_reply(channel, turn)
+
+    assert [%{role: "user", content: content}, %{role: "assistant"}] =
+             Sessions.transcript(session.id)
+
+    assert content =~ ~r/\b(two|2) plus (two|2)\b/i
+    assert content =~ ~r/center/i
+  end
+
+  @tag :groq
   test "invalid mouth key surfaces one error and returns to listening",
        %{socket: socket, topic: topic} do
     mouth = %{
