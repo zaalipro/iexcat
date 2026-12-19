@@ -21,6 +21,12 @@ To skip the questions, set `IEXCAT_PASSWORD`, `IEXCAT_DOMAIN` and/or `IEXCAT_POR
 curl -fsSL https://raw.githubusercontent.com/zaalipro/iexcat/main/install.sh | sudo IEXCAT_PASSWORD='…' IEXCAT_DOMAIN=voice.example.com bash
 ```
 
+## API keys
+
+Add your Groq and ElevenLabs keys, and the Brain's key, in Settings. Each one can have up to 5 backup keys. If a key is rejected, refused, out of credits, rate limited or still needs a model's terms accepted, the next one takes over, and later requests start from the key that worked. When every key is briefly rate limited (Groq's free tier allows a few thousand tokens a minute), iexcat waits up to 20 seconds and tries again instead of failing the turn. Keys are stored encrypted and only shown masked.
+
+Groq's text-to-speech model (Orpheus) needs its terms accepted once per Groq organisation, at https://console.groq.com/playground?model=canopylabs%2Forpheus-v1-english. On ElevenLabs' free plan, only the default (premade) voices work through the API; Settings marks the others.
+
 ## Try it on a Mac or laptop
 
 With Docker Desktop running, from a checkout of this repo:
@@ -67,3 +73,15 @@ bin/dev mix test
 ```
 
 `mix assets.setup` also runs `npm ci` in `assets/` and copies the browser VAD files into `priv/static/vad/`.
+
+Tests call the real providers, with no mocks. `bin/dev` loads keys from `~/.config/iexcat-dev/keys.env` (`GROQ_API_KEY`, `ELEVENLABS_API_KEY`; optional `GROQ_API_KEY_OLD`, `ANTHROPIC_*`, `RESPONSES_*`). Tests whose key or access is missing are excluded and listed at the start of the run.
+
+- `IEXCAT_TEST_BRAIN_MODEL` picks the Groq chat model the tests use (default `openai/gpt-oss-20b`). Groq's free tier allows 100 requests a day per model, so switch models when one runs out.
+- Tests that spend ElevenLabs credits (speech and transcription) only run with `IEXCAT_TEST_ELEVENLABS_CREDITS=1`. Tests that make the assistant speak run when Groq speech works, or with that same opt-in.
+- Browser tests (Playwright for Python, WebKit and Firefox) build and start what they need:
+
+```sh
+bin/dev python -m pytest test/e2e -q
+```
+
+Set `IEXCAT_E2E_SPEAK=1` to also check spoken replies, playback and interrupting once a voice provider works.
