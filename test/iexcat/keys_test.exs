@@ -71,6 +71,14 @@ defmodule Iexcat.KeysTest do
   end
 
   @tag :groq
+  test "a key saved twice is tried once" do
+    keys = ["gsk_invalid_backup_one", "gsk_invalid_backup_one"]
+
+    assert {{:error, %ProviderError{kind: :auth}}, [0]} =
+             rotate("groq", keys, &Groq.list_models/1)
+  end
+
+  @tag :groq
   test "a model whose terms aren't accepted rotates too" do
     keys = [System.get_env("GROQ_API_KEY"), System.get_env("GROQ_API_KEY_OLD")]
 

@@ -61,7 +61,10 @@ defmodule Iexcat.Keys do
     end
   end
 
+  # The same key saved twice (say, as main and as a backup) is tried once.
   defp ordered(keys, name) do
+    keys = Enum.uniq(keys)
+
     case in_use(name, keys) do
       nil -> keys
       i -> [Enum.at(keys, i) | List.delete_at(keys, i)]
