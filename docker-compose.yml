@@ -1,0 +1,29 @@
+# Server install: iexcat behind Caddy (HTTPS). install.sh writes .env and Caddyfile next to this file.
+services:
+  app:
+    image: ${IEXCAT_IMAGE:-ghcr.io/zaalipro/iexcat:latest}
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - ./data:/data
+
+  caddy:
+    image: caddy:2.11
+    restart: unless-stopped
+    depends_on:
+      - app
+    ports:
+      - "80:80"
+      - "${IEXCAT_PUBLIC_PORT}:${IEXCAT_PUBLIC_PORT}"
+    environment:
+      IEXCAT_DOMAIN: ${IEXCAT_DOMAIN:-}
+      IEXCAT_PUBLIC_IP: ${IEXCAT_PUBLIC_IP:-}
+      IEXCAT_PUBLIC_PORT: ${IEXCAT_PUBLIC_PORT}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:

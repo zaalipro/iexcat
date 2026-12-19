@@ -81,14 +81,54 @@ defmodule Iexcat.MixProject do
       "ecto.setup": ["ecto.create", "ecto.migrate", "run priv/repo/seeds.exs"],
       "ecto.reset": ["ecto.drop", "ecto.setup"],
       test: ["ecto.create --quiet", "ecto.migrate --quiet", "test"],
-      "assets.setup": ["tailwind.install --if-missing", "esbuild.install --if-missing"],
+      "assets.setup": [
+        "tailwind.install --if-missing",
+        "esbuild.install --if-missing",
+        "assets.vad"
+      ],
       "assets.build": ["compile", "tailwind iexcat", "esbuild iexcat"],
+      # The VAD files are copied after phx.digest so the large files are not digested.
       "assets.deploy": [
         "tailwind iexcat --minify",
         "esbuild iexcat --minify",
-        "phx.digest"
+        fn _ -> File.rm_rf!("priv/static/vad") end,
+        "phx.digest",
+        "assets.vad"
       ],
+      "assets.vad": [&npm_ci/1, &copy_vad_files/1],
       precommit: ["compile --warnings-as-errors", "deps.unlock --unused", "format", "test"]
     ]
+  end
+
+  # The Docker build has no npm in the Elixir stage; it copies node_modules in instead.
+  defp npm_ci(_args) do
+    if System.find_executable("npm") do
+      {_, 0} =
+        System.cmd("npm", ["ci", "--no-audit", "--no-fund"], cd: "assets", into: IO.stream())
+    else
+      Mix.shell().info("npm not found, using the existing assets/node_modules")
+    end
+  end
+
+  # Silero VAD (vad-web) and its ONNX runtime, served from /vad/.
+  defp copy_vad_files(_args) do
+    dest = "priv/static/vad"
+    File.mkdir_p!(dest)
+
+    vad = "assets/node_modules/@ricky0123/vad-web/dist"
+    ort = "assets/node_modules/onnxruntime-web/dist"
+
+    files =
+      Enum.map(
+        ~w(bundle.min.js vad.worklet.bundle.min.js silero_vad_v5.onnx silero_vad_legacy.onnx),
+        &Path.join(vad, &1)
+      ) ++ Path.wildcard(Path.join(ort, "*.{wasm,mjs}"))
+
+    for file <- files do
+      File.exists?(file) || Mix.raise("Missing #{file}. Run `npm ci` in assets/ first.")
+      File.cp!(file, Path.join(dest, Path.basename(file)))
+    end
+
+    Mix.shell().info("Copied #{length(files)} VAD files into #{dest}")
   end
 end

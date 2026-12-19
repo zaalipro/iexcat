@@ -1,0 +1,9 @@
+{
+  "name": "iexcat-assets",
+  "private": true,
+  "description": "Browser VAD files, copied into priv/static/vad by `mix assets.vad`.",
+  "dependencies": {
+    "@ricky0123/vad-web": "0.0.31",
+    "onnxruntime-web": "1.31.1"
+  }
+}
