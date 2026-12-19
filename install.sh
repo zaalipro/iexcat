@@ -119,7 +119,9 @@ if [ "$MODE" = server ]; then
       PORT="$(ask "Port [8443]: ")"
       PORT="${PORT:-8443}"
     fi
-    PUBLIC_IP="${IEXCAT_PUBLIC_IP:-$(curl -fsS4 https://api.ipify.org)}" || die "Could not find this server's public IP. Set IEXCAT_PUBLIC_IP."
+    # Asked afresh each run (the IP may have changed); the saved one stands in if that fails.
+    PUBLIC_IP="${IEXCAT_PUBLIC_IP:-$(curl -fsS4 https://api.ipify.org || env_get IEXCAT_PUBLIC_IP)}"
+    [ -n "$PUBLIC_IP" ] || die "Could not find this server's public IP. Set IEXCAT_PUBLIC_IP."
     HOST="$PUBLIC_IP"
   fi
   SCHEME=https
