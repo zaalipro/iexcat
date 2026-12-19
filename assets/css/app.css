@@ -18,10 +18,221 @@
 @custom-variant phx-submit-loading (.phx-submit-loading&, .phx-submit-loading &);
 @custom-variant phx-change-loading (.phx-change-loading&, .phx-change-loading &);
 
-/* Use the data attribute for dark mode  */
-@custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *));
-
 /* Make LiveView wrapper divs transparent for layout */
 [data-phx-session], [data-phx-teleported-src] { display: contents }
 
-/* This file is for your main application CSS */
+/* ------------------------------------------------------------------------
+   iexcat. Tokens, sizes and copy come from the approved mockups
+   (docs/ui/iexcat-ui-proposal.html). Laptop workspace at 1024 px and up,
+   talk first with bottom sheets below that.
+   ------------------------------------------------------------------------ */
+
+/* Onest (SIL Open Font License), self-hosted from priv/static/fonts. */
+@font-face {
+  font-family: "Onest"; font-style: normal; font-weight: 400 600; font-display: swap;
+  src: url("/fonts/onest-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "Onest"; font-style: normal; font-weight: 400 600; font-display: swap;
+  src: url("/fonts/onest-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "Onest"; font-style: normal; font-weight: 400 600; font-display: swap;
+  src: url("/fonts/onest-cyrillic.woff2") format("woff2");
+  unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
+}
+
+:root {
+  --ink: #0F0E0D; --surface: #171615; --raise: #201E1C; --line: #2C2A27; --line-hi: #3E3B37;
+  --text: #EDE9E4; --muted: #8E8983; --faint: #5E5A55; --ember: #EC4E14;
+  --font: "Onest", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --ease: cubic-bezier(.2, .8, .2, 1);
+}
+
+html { background: var(--ink) }
+body { background: var(--ink); color: var(--text); font: 400 15px/1.55 var(--font); -webkit-font-smoothing: antialiased }
+button, input, textarea, select { font: inherit; color: inherit }
+button { cursor: pointer }
+:focus-visible { outline: 2px solid var(--ember); outline-offset: 3px }
+
+/* ---------- frame ---------- */
+.app {
+  height: 100vh; height: 100dvh; overflow: hidden; background: var(--ink);
+  display: grid; grid-template-columns: 264px 1fr 360px;
+  transition: grid-template-columns .45s var(--ease);
+}
+.app.closed { grid-template-columns: 264px 1fr 0px }
+@media (min-width: 1024px) and (max-width: 1100px) {
+  .app { grid-template-columns: 220px 1fr 300px }
+  .app.closed { grid-template-columns: 220px 1fr 0 }
+}
+
+/* ---------- rail ---------- */
+.rail { border-right: 1px solid var(--line); background: var(--surface); display: flex; flex-direction: column; min-width: 0; min-height: 0 }
+.brand { padding: 22px 20px 10px; font-weight: 600; font-size: 16px; letter-spacing: -.01em }
+.rail-h { display: flex; justify-content: space-between; align-items: center; padding: 10px 20px 6px; color: var(--muted); font-size: 13px }
+.plus { width: 26px; height: 26px; border-radius: 8px; border: 1px solid var(--line); background: none; display: grid; place-items: center; cursor: pointer; color: var(--muted) }
+.plus:hover { color: var(--text); border-color: var(--line-hi) }
+.plus svg { width: 12px; height: 12px }
+.projects { flex: 1; overflow: auto; padding: 0 10px }
+.proj { display: block; width: 100%; text-align: left; background: none; border: 0; padding: 9px 10px; border-radius: 10px; cursor: pointer; font-weight: 500; font-size: 14px; overflow-wrap: anywhere }
+.proj:hover { background: var(--raise) }
+.proj small { display: block; color: var(--faint); font-weight: 400; font-size: 12px }
+.proj.open { color: var(--text) }
+.sessions { margin: 2px 0 8px 10px; border-left: 1px solid var(--line); padding-left: 6px }
+.sess { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; background: none; border: 0; padding: 7px 10px; border-radius: 9px; cursor: pointer; color: var(--muted); font-size: 14px }
+.sess:hover { background: var(--raise) }
+.sess i { width: 6px; height: 6px; border-radius: 50%; background: transparent; flex: none }
+.sess.on { background: var(--raise); color: var(--text) }
+.sess.on i { background: var(--ember) }
+.sess.add { color: var(--faint) }
+.rail-form { padding: 2px 10px 8px }
+.rail-form .field { padding: 8px 10px; font-size: 14px; border-radius: 10px; background: var(--ink); margin: 0 }
+.rail-foot { border-top: 1px solid var(--line); padding: 12px 10px }
+.rail-foot a { display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 10px; border-radius: 10px; color: var(--muted); font-size: 14px }
+.rail-foot a:hover { background: var(--raise); color: var(--text) }
+.rail-foot svg { width: 16px; height: 16px }
+
+/* ---------- centre ---------- */
+.center { display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative }
+.c-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; padding: 22px 26px 0 }
+.c-title { min-width: 0; flex: 1 }
+.c-title input { display: block; width: 100%; background: none; border: 0; padding: 0; font-weight: 600; font-size: 17px; line-height: 1.55; text-overflow: ellipsis; border-radius: 4px }
+.c-title input:focus { outline: none; box-shadow: 0 1px 0 var(--line-hi) }
+.c-top small { color: var(--muted); font-size: 13px }
+.icon-btn { width: 38px; height: 38px; flex: none; border-radius: 50%; border: 1px solid var(--line); background: var(--surface); display: grid; place-items: center; cursor: pointer }
+.icon-btn svg { width: 17px; height: 17px }
+.icon-btn[aria-pressed="true"] { border-color: var(--line-hi); background: var(--raise) }
+.c-mid { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center }
+.c-mid canvas { width: min(400px, 72%); aspect-ratio: 1; display: block; cursor: pointer; border-radius: 50% }
+.state { color: var(--muted); height: 24px; transition: opacity .22s }
+.caption { color: var(--faint); font-size: 14px; max-width: 44ch; text-align: center; min-height: 46px; margin-top: 8px }
+.caption.you { color: var(--muted) }
+.direction { color: var(--muted) }
+.direction:hover { color: var(--text) }
+.mem-toast { position: absolute; left: 50%; top: 84px; transform: translate(-50%, -12px); opacity: 0; display: flex; align-items: center; gap: 8px; max-width: calc(100% - 32px); background: var(--raise); border: 1px solid var(--line-hi); border-radius: 999px; padding: 8px 14px; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: opacity .3s, transform .3s var(--ease); pointer-events: none; z-index: 3 }
+.mem-toast.on { opacity: 1; transform: translate(-50%, 0) }
+.mem-toast i { width: 7px; height: 7px; border-radius: 50%; background: var(--ember); flex: none }
+.mem-toast span { overflow: hidden; text-overflow: ellipsis }
+.c-bot { display: flex; justify-content: center; gap: 20px; padding: 0 0 32px }
+.round { width: 56px; height: 56px; border-radius: 50%; border: 1px solid var(--line); background: var(--surface); display: grid; place-items: center; cursor: pointer; transition: background .2s, color .2s }
+.round svg { width: 21px; height: 21px }
+.round[aria-pressed="true"] { background: var(--text); color: var(--ink); border-color: var(--text) }
+.round.end { background: var(--raise) }
+
+/* empty state and the new-project form */
+.empty { display: flex; flex-direction: column; align-items: center; text-align: center; width: min(360px, 100%); margin-top: 4px }
+.empty h2 { font-size: 20px; font-weight: 600; letter-spacing: -.01em }
+.np-form { width: 100%; margin-top: 16px }
+.np-row { display: flex; gap: 8px }
+.field { display: block; width: 100%; min-width: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 11px 12px; color: var(--text) }
+.field::placeholder { color: var(--muted) }
+.field:focus { outline: none; border-color: var(--line-hi) }
+.primary { flex: none; border: 0; border-radius: 14px; padding: 11px 18px; background: var(--ember); color: #fff; font-weight: 500; cursor: pointer }
+.form-error { color: var(--ember); font-size: 13px; margin-top: 8px; text-align: left }
+.txt-btn { background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 15px; padding: 6px 4px }
+.txt-btn:hover { color: var(--text) }
+
+/* ---------- right pane ---------- */
+.side { border-left: 1px solid var(--line); background: var(--surface); display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden }
+.tabs { display: flex; gap: 2px; padding: 16px 16px 0; border-bottom: 1px solid var(--line) }
+.tabs button { background: none; border: 0; color: var(--muted); padding: 9px 12px; cursor: pointer; font-size: 14px; white-space: nowrap }
+.tabs button[aria-pressed="true"] { color: var(--text); box-shadow: inset 0 -2px 0 var(--ember) }
+.pane { flex: 1; min-height: 0; overflow: auto; padding: 16px 20px 24px; display: flex; flex-direction: column }
+.pane[hidden] { display: none }
+.path { font-size: 12px; color: var(--faint); margin-bottom: 10px }
+.pane textarea { flex: 1; width: 100%; min-height: 440px; background: transparent; border: 0; resize: none; color: #CFCAC4; line-height: 1.6; font-size: 14px }
+.pane textarea:focus { outline: none }
+.msg { margin-top: 14px; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere }
+.msg small { display: block; color: var(--faint); font-size: 12px }
+.msg.you { color: var(--muted) }
+.msg.note { color: var(--ember); font-size: 13px }
+.msg.quiet, .summary-marker { color: var(--faint) }
+
+/* ---------- settings panel (filled by the settings component) ---------- */
+.settings-panel { position: fixed; top: 0; right: 0; bottom: 0; width: min(760px, calc(100% - 264px)); background: var(--surface); border-left: 1px solid var(--line); overflow: auto; z-index: 20; padding: 8px 28px 28px; box-shadow: 0 0 60px rgba(0, 0, 0, .5) }
+.settings-top { display: flex; justify-content: space-between; align-items: center; padding: 20px 0 8px }
+.settings-top h2 { font-size: 22px; font-weight: 600; letter-spacing: -.01em }
+
+/* flash and reconnect notices */
+.flash { position: fixed; top: 16px; right: 16px; z-index: 50; display: flex; align-items: flex-start; gap: 10px; max-width: min(380px, calc(100vw - 32px)); background: var(--raise); border: 1px solid var(--line-hi); border-radius: 14px; padding: 10px 12px; font-size: 14px; box-shadow: 0 16px 40px rgba(0, 0, 0, .55); cursor: pointer }
+.flash > i { width: 7px; height: 7px; border-radius: 50%; background: var(--ember); margin-top: 8px; flex: none }
+.flash-info > i { background: var(--muted) }
+.flash-title { font-weight: 500 }
+.flash-close { background: none; border: 0; color: var(--muted); padding: 2px }
+
+/* phone-only pieces are hidden on the workspace */
+.p-top, .scrim, .proj-sheet, .pill, .sheet-top, .tr-title, .narrow-only { display: none }
+
+/* ---------- phone: talk first ---------- */
+@media (max-width: 1023.98px) {
+  .app { display: flex; flex-direction: column }
+  .rail, .c-top, .wide-only { display: none }
+  .narrow-only { display: inline }
+  .center { flex: 1 }
+
+  .p-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; padding: calc(30px + env(safe-area-inset-top)) 22px 0 }
+  .p-title { min-width: 0 }
+  .proj-btn { background: none; border: 0; font-weight: 600; font-size: 17px; line-height: 1.25; display: flex; align-items: center; gap: 6px; cursor: pointer; text-align: left; padding: 0 }
+  .proj-btn svg { width: 14px; height: 14px; color: var(--muted); flex: none }
+  .sess-name { color: var(--muted); font-size: 13px; margin-top: 3px }
+  .p-icons { display: flex; gap: 10px }
+  .p-top .icon-btn { width: 42px; height: 42px }
+  .p-top .icon-btn svg { width: 18px; height: 18px }
+
+  .c-mid { padding: 0 22px }
+  .c-mid canvas { width: 84%; max-width: min(440px, 52dvh) }
+  .state { font-size: 15px; margin-top: 2px }
+  .caption { max-width: 30ch; min-height: 64px; margin-top: 10px; line-height: 1.5; transition: opacity .3s }
+  .c-bot { gap: 22px; padding: 0 0 calc(36px + env(safe-area-inset-bottom)) }
+  .round { width: 60px; height: 60px }
+  .round svg { width: 22px; height: 22px }
+  .mem-toast { top: auto; bottom: calc(118px + env(safe-area-inset-bottom)) }
+
+  /* sheets */
+  .scrim { display: block; position: fixed; inset: 0; background: rgba(0, 0, 0, .5); opacity: 0; pointer-events: none; transition: opacity .3s; z-index: 4 }
+  .app.proj-open .scrim { opacity: 1; pointer-events: auto }
+  .proj-sheet { display: flex; flex-direction: column; position: fixed; left: 0; right: 0; bottom: 0; top: 120px; background: var(--surface); border-radius: 28px 28px 0 0; border-top: 1px solid var(--line); transform: translateY(103%); transition: transform .45s var(--ease); z-index: 5 }
+  .app.proj-open .proj-sheet { transform: none }
+  .grab { width: 38px; height: 5px; border-radius: 3px; background: var(--line-hi); margin: 10px auto 6px; flex: none }
+  .sheet-body { flex: 1; overflow: auto; padding: 8px 22px 20px }
+  .sheet-form { padding: 6px 0 14px; border-bottom: 1px solid var(--line) }
+  .group { padding: 14px 0; border-bottom: 1px solid var(--line) }
+  .group:last-child { border-bottom: 0 }
+  .g-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; width: 100%; background: none; border: 0; cursor: pointer; text-align: left; padding: 2px 0; font-weight: 600; font-size: 16px }
+  .g-head span { color: var(--muted); font-weight: 400; font-size: 13px; flex: none }
+  .row { display: flex; justify-content: space-between; gap: 12px; width: 100%; background: none; border: 0; cursor: pointer; text-align: left; padding: 9px 12px; margin-top: 4px; border-radius: 12px; color: var(--muted); font-size: 15px }
+  .row span { font-size: 13px; color: var(--faint); flex: none }
+  .row.now { background: var(--raise); color: var(--text) }
+  .row.now span { color: var(--ember) }
+  .row.add { color: var(--text) }
+  .sheet-foot { display: flex; gap: 10px; padding: 12px 22px calc(28px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line) }
+  .sheet-foot button { flex: 1; padding: 12px; border-radius: 14px; border: 1px solid var(--line); background: var(--raise); cursor: pointer; font-size: 14px }
+
+  /* the notes, memory and transcript pane becomes a full-screen sheet */
+  .side { position: fixed; inset: 0; z-index: 5; background: var(--ink); border-left: 0; transform: translateY(103%); transition: transform .45s var(--ease) }
+  .app.side-open .side { transform: none }
+  .sheet-top { display: flex; justify-content: space-between; align-items: center; padding: calc(28px + env(safe-area-inset-top)) 22px 6px }
+  .sheet-top b { font-weight: 600; font-size: 17px }
+  .sheet-top span { width: 44px }
+  .sheet-top .back { display: flex; align-items: center; gap: 4px; background: none; border: 0; padding: 6px 0; color: var(--muted); font-size: 15px; cursor: pointer }
+  .sheet-top .back svg { width: 16px; height: 16px }
+  .tr-title { display: block; font-size: 17px; font-weight: 600; letter-spacing: -.01em; margin-bottom: 2px }
+  .side .tabs { padding: 4px 16px 0 }
+  .side .t-transcript, .side[data-tab="transcript"] .tabs { display: none }
+  .side .pane { padding: 16px 24px 120px }
+  .side .pane textarea { font-size: 15px; min-height: 0 }
+
+  /* the conversation shrinks into a pill while a sheet is open */
+  .pill { display: flex; position: fixed; left: 50%; bottom: calc(26px + env(safe-area-inset-bottom)); transform: translate(-50%, 170%); align-items: center; gap: 12px; padding: 7px 22px 7px 7px; border-radius: 999px; background: #1C1A18; border: 1px solid var(--line-hi); box-shadow: 0 16px 40px rgba(0, 0, 0, .55); z-index: 6; transition: transform .5s var(--ease); cursor: pointer; font-weight: 500; font-size: 14px; white-space: nowrap }
+  .app.side-open.live .pill { transform: translate(-50%, 0) }
+  .pill canvas { width: 42px; height: 42px; display: block }
+
+  .settings-panel { width: 100%; border-left: 0; padding: 8px 22px 28px }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important }
+}

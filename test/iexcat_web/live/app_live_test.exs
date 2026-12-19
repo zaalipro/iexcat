@@ -1,0 +1,137 @@
+defmodule IexcatWeb.AppLiveTest do
+  use IexcatWeb.ConnCase
+
+  import Phoenix.LiveViewTest
+
+  alias Iexcat.{Auth, Projects, Sessions}
+
+  setup %{conn: conn} do
+    {:ok, conn: init_test_session(conn, auth_gen: Auth.generation())}
+  end
+
+  defp project_with_session(name) do
+    {:ok, project} = Projects.create_project(name)
+    {:ok, session} = Sessions.create_session(project.id)
+    {project, session}
+  end
+
+  test "signed-in root with no projects shows the empty state", %{conn: conn} do
+    {:ok, view, html} = live(conn, ~p"/")
+
+    assert html =~ "Create your first project"
+    assert has_element?(view, "#empty-state")
+    assert has_element?(view, "#new-project-empty")
+    refute has_element?(view, "#rail .proj")
+  end
+
+  test "creating a project opens its first session", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    view
+    |> form("#new-project-empty", project: %{name: "TikTok recommendation"})
+    |> render_submit()
+
+    assert [project] = Projects.list_projects()
+    assert project.name == "TikTok recommendation"
+    assert [session] = Sessions.list_sessions(project.id)
+    assert_patch(view, ~p"/s/#{session.id}")
+
+    assert has_element?(view, "#rail #project-#{project.id}", "TikTok recommendation")
+    assert has_element?(view, "#rail #session-#{session.id}.on", "New session")
+    assert has_element?(view, "#orb[data-state=idle]")
+    refute has_element?(view, "#empty-state")
+  end
+
+  test "rail lists projects and sessions", %{conn: conn} do
+    {tiktok, hooks} = project_with_session("TikTok recommendation")
+    {:ok, hooks} = Sessions.rename_session(hooks, "Hook ideas for January")
+    {:ok, schedule} = Sessions.create_session(tiktok.id)
+    {:ok, schedule} = Sessions.rename_session(schedule, "Posting schedule")
+    {saas, saas_session} = project_with_session("Rising SaaS ideas")
+
+    # The root opens the most recently updated session.
+    assert {:error, {:live_redirect, %{to: to}}} = live(conn, ~p"/")
+    assert to == ~p"/s/#{saas_session.id}"
+
+    {:ok, view, _html} = live(conn, ~p"/s/#{hooks.id}")
+
+    assert has_element?(view, "#rail #project-#{tiktok.id}", "TikTok recommendation")
+    assert has_element?(view, "#rail #project-#{tiktok.id}", "2 sessions")
+    assert has_element?(view, "#rail #project-#{saas.id}", "Rising SaaS ideas")
+    assert has_element?(view, "#rail #session-#{hooks.id}.on", "Hook ideas for January")
+    assert has_element?(view, "#rail #session-#{schedule.id}", "Posting schedule")
+    assert has_element?(view, "#rail #new-session", "New session")
+    # Only the selected project is expanded.
+    refute has_element?(view, "#rail #session-#{saas_session.id}")
+
+    view |> element("#rail #session-#{schedule.id}") |> render_click()
+    assert_patch(view, ~p"/s/#{schedule.id}")
+    assert has_element?(view, "#rail #session-#{schedule.id}.on")
+
+    view |> element("#rail #new-session") |> render_click()
+    assert [newest | _] = Sessions.list_sessions(tiktok.id)
+    assert newest.title == "New session"
+    assert_patch(view, ~p"/s/#{newest.id}")
+  end
+
+  test "editing notes writes AGENTS.md", %{conn: conn} do
+    {project, session} = project_with_session("TikTok recommendation")
+    {:ok, view, _html} = live(conn, ~p"/s/#{session.id}")
+
+    new = "# TikTok recommendation\n\nBe blunt. Suggest, don't lecture.\n"
+    view |> element("#notes") |> render_blur(%{"value" => new})
+
+    assert Projects.read_notes(project) == new
+  end
+
+  test "assistant memory change refreshes the Memory tab", %{conn: conn} do
+    {project, session} = project_with_session("TikTok recommendation")
+    {:ok, view, _html} = live(conn, ~p"/s/#{session.id}")
+
+    view |> element("#tab-memory") |> render_click()
+    refute view |> element("#memory") |> render() =~ "7pm posts outperform mornings"
+
+    :ok = Projects.append_memory(project, "7pm posts outperform mornings")
+
+    assert view |> element("#memory") |> render() =~ "7pm posts outperform mornings"
+  end
+
+  test "transcript tab shows the summary marker after compaction", %{conn: conn} do
+    {_project, session} = project_with_session("TikTok recommendation")
+
+    for {role, content} <- [
+          {"user", "What hooks worked best last week?"},
+          {"assistant", "Before-and-after openers held people longest."},
+          {"user", "Remember that the 7pm ones did better too."},
+          {"assistant", "Got it. I'll keep posting times in mind from now on."}
+        ] do
+      {:ok, _} = Sessions.add_message(session.id, %{role: role, content: content})
+    end
+
+    :ok = Sessions.compact(session.id, 2, "The user asked which hooks worked best.")
+
+    {:ok, view, _html} = live(conn, ~p"/s/#{session.id}")
+    view |> element("#tab-transcript") |> render_click()
+
+    assert has_element?(
+             view,
+             "#transcript .summary-marker",
+             "Earlier turns were summarized to save space"
+           )
+
+    assert has_element?(view, "#transcript .msg", "Got it. I'll keep posting times in mind")
+  end
+
+  test "live socket refuses a session from an old generation", %{conn: conn} do
+    conn = get(conn, ~p"/")
+    assert html_response(conn, 200) =~ "Create your first project"
+
+    :ok = Auth.rotate_generation()
+
+    assert {:error, {:redirect, %{to: "/login"}}} = live(conn)
+  end
+
+  test "live mount without a signed-in session redirects to /login" do
+    assert {:error, {:redirect, %{to: "/login"}}} = live(build_conn(), ~p"/")
+  end
+end
