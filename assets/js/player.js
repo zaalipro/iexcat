@@ -7,6 +7,11 @@
 // turn below the current one is dropped; audio from a newer turn replaces
 // whatever is still queued. cb(turn, idx) runs once a sentence's last chunk
 // has ended and its sentence_done (done/2) has arrived.
+//
+// stop(nextTurn) sets the lowest turn still accepted (the join reply's turn
+// plus one: a new channel may belong to a session with lower turn ids).
+// stop() only moves past a turn that was actually heard, so repeated stops
+// (pause, then the server's idle) never skip the server's next turn.
 
 const LEAD = 0.05
 
@@ -17,13 +22,16 @@ export function createPlayer(ctx) {
   const probe = new Float32Array(out.fftSize)
 
   let turn = 0
+  let heard = false
   let next = 0
   let sources = new Set()
   let sentences = new Map()
   let onPlayed = () => {}
 
-  function stop(nextTurn = turn + 1) {
-    turn = Math.max(turn, nextTurn)
+  function stop(nextTurn) {
+    if (nextTurn !== undefined) turn = nextTurn
+    else if (heard) turn++
+    heard = false
     for (const src of sources) {
       src.onended = null
       try { src.stop() } catch (_) { /* never started */ }
@@ -37,6 +45,7 @@ export function createPlayer(ctx) {
   function current(t) {
     if (t < turn) return false
     if (t > turn) stop(t)
+    heard = true
     return true
   }
 

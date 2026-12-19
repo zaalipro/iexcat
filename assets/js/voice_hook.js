@@ -211,7 +211,9 @@ export const Voice = {
   setState(state) {
     const previous = this.state
     this.state = state
-    if (state === "idle" && this.player) this.player.stop()
+    // The server only goes back to listening once every sentence was played,
+    // or after dropping the reply; either way, audio still on its way is stale.
+    if ((state === "idle" || state === "listening") && this.player) this.player.stop()
     this.playful(previous, state)
     this.syncMic()
   },
