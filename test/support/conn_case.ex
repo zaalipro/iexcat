@@ -33,6 +33,7 @@ defmodule IexcatWeb.ConnCase do
 
   setup tags do
     Iexcat.DataCase.setup_sandbox(tags)
+    File.rm_rf!(Path.join(Application.fetch_env!(:iexcat, :data_dir), "projects"))
     {:ok, conn: Phoenix.ConnTest.build_conn()}
   end
 end

@@ -197,7 +197,9 @@ defmodule IexcatWeb.VoiceChannelTest do
 
   test "socket refuses a token from an old generation" do
     token = Phoenix.Token.sign(@endpoint, "voice", %{gen: Auth.generation()})
-    assert {:ok, _socket} = connect(UserSocket, %{"token" => token})
+    assert {:ok, socket} = connect(UserSocket, %{"token" => token})
+    # Shares the LiveView's id, so a sign-out broadcast closes it too.
+    assert UserSocket.id(socket) == "auth:#{Auth.generation()}"
 
     :ok = Auth.rotate_generation()
     assert :error = connect(UserSocket, %{"token" => token})

@@ -27,17 +27,17 @@ defmodule IexcatWeb.Router do
 
     get "/login", AuthController, :new
     post "/login", AuthController, :create
+    post "/login/renew", AuthController, :renew
     delete "/logout", AuthController, :delete
   end
 
   scope "/", IexcatWeb do
     pipe_through [:browser, :require_auth]
 
-    get "/", PageController, :home
+    live_session :app, on_mount: {IexcatWeb.Plugs.RequireAuth, :require_auth} do
+      live "/", AppLive, :index
+      live "/s/:session_id", AppLive, :session
+      live "/settings", AppLive, :settings
+    end
   end
-
-  # Other scopes may use custom stacks.
-  # scope "/api", IexcatWeb do
-  #   pipe_through :api
-  # end
 end

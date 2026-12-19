@@ -1,0 +1,151 @@
+<Layouts.app flash={@flash}>
+  <div
+    id="app"
+    class={[
+      "app",
+      (!@pane_open or @session == nil) && "closed",
+      @orb_state != :idle && "live"
+    ]}
+    phx-window-keydown={close_sheets()}
+    phx-key="Escape"
+  >
+    <.rail
+      projects={@projects}
+      project={@project}
+      sessions={@sessions}
+      session={@session}
+      adding_project={@adding_project}
+      project_form={@project_form}
+    />
+
+    <main
+      class="center"
+      id="talk"
+      aria-label="Conversation"
+      data-token={@voice_token}
+      data-session-id={@session && @session.id}
+    >
+      <div :if={@session} class="c-top">
+        <div class="c-title">
+          <form id="rename-session" phx-submit="rename_session">
+            <input
+              id="session-title"
+              name="title"
+              value={@session.title}
+              phx-blur="rename_session"
+              aria-label="Session title"
+              autocomplete="off"
+              maxlength="200"
+            />
+          </form>
+          <small>{@project.name}</small>
+        </div>
+        <button
+          class="icon-btn"
+          id="pane-toggle"
+          phx-click="toggle_pane"
+          aria-pressed={to_string(@pane_open)}
+          aria-label={if @pane_open, do: "Hide notes pane", else: "Show notes pane"}
+        >
+          <.glyph name="pane" />
+        </button>
+      </div>
+
+      <.phone_top project={@project} session={@session} />
+
+      <div class="c-mid">
+        <canvas
+          id="orb"
+          phx-hook="Orb"
+          phx-update="ignore"
+          data-state={@orb_state}
+          data-cols="15"
+          data-cols-wide="17"
+          role="button"
+          tabindex="0"
+          aria-label="Conversation orb. Tap to start, pause or interrupt."
+        ></canvas>
+        <%= if @session do %>
+          <div class="state" id="state-line" aria-live="polite">
+            <%= if @orb_state == :idle do %>
+              <span class="wide-only">Click the orb to talk</span>
+              <span class="narrow-only">Tap to talk</span>
+            <% else %>
+              {state_label(@orb_state)}
+            <% end %>
+          </div>
+          <div
+            id="caption"
+            class={["caption", @caption && @caption.role == :user && "you"]}
+          >
+            <%= cond do %>
+              <% @caption -> %>
+                {@caption.text}
+              <% not @has_keys -> %>
+                <.link patch={~p"/settings"} class="direction" id="key-direction">
+                  Add a Groq or ElevenLabs key in Settings to start talking.
+                </.link>
+              <% true -> %>
+            <% end %>
+          </div>
+        <% else %>
+          <div class="empty" id="empty-state">
+            <h2>Create your first project</h2>
+            <.new_project_form id="new-project-empty" form={@project_form} button="Create" />
+          </div>
+        <% end %>
+      </div>
+
+      <div id="toast" class={["mem-toast", @toast && @toast.on && "on"]} role="status">
+        <i></i><span>{@toast && @toast.text}</span>
+      </div>
+
+      <div :if={@session} class="c-bot">
+        <button class="round" id="mute" aria-pressed="false" aria-label="Mute microphone">
+          <.glyph name="mic" />
+        </button>
+        <button class="round end" id="pause" aria-label="Pause conversation">
+          <.glyph name="stop" />
+        </button>
+      </div>
+    </main>
+
+    <.side_pane
+      :if={@session}
+      tab={@pane_tab}
+      notes={@notes}
+      memory={@memory}
+      transcript={@transcript}
+      session={@session}
+      files_rev={@files_rev}
+    />
+
+    <div class="scrim" id="scrim" phx-click={close_sheets()}></div>
+    <.project_sheet
+      projects={@projects}
+      project={@project}
+      sessions={@sessions}
+      session={@session}
+      adding_project={@adding_project}
+      project_form={@project_form}
+    />
+    <button class="pill" id="pill" phx-click={close_sheets()} aria-label="Back to conversation">
+      <canvas
+        id="mini-orb"
+        phx-hook="Orb"
+        phx-update="ignore"
+        data-state={@orb_state}
+        data-cols="9"
+      ></canvas>
+      <span>{state_label(@orb_state)}</span>
+    </button>
+
+    <.live_component
+      :if={@live_action == :settings}
+      module={IexcatWeb.SettingsComponent}
+      id="settings"
+      host={@host}
+      close_to={if @session, do: ~p"/s/#{@session.id}", else: ~p"/"}
+    />
+  </div>
+</Layouts.app>

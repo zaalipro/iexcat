@@ -2,8 +2,10 @@ defmodule IexcatWeb.UserSocket do
   @moduledoc """
   The voice socket. The signed-in page gets a token from
   `Phoenix.Token.sign(IexcatWeb.Endpoint, "voice", %{gen: Iexcat.Auth.generation()})`.
-  It is valid for a day and only for the current session generation, so
-  "Sign out of other devices" also locks out their sockets.
+  It is valid for a day and only for the current session generation. The
+  socket id is `"auth:<gen>"`, the same id the signed-in LiveView uses, so the
+  "disconnect" broadcast sent by "Sign out of other devices" closes open voice
+  sockets too.
   """
 
   use Phoenix.Socket
@@ -28,5 +30,5 @@ defmodule IexcatWeb.UserSocket do
   def connect(_params, _socket, _connect_info), do: :error
 
   @impl true
-  def id(_socket), do: nil
+  def id(socket), do: "auth:#{socket.assigns.gen}"
 end
