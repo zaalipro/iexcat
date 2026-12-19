@@ -145,6 +145,31 @@ defmodule IexcatWeb.VoiceChannelTest do
     assert Sessions.transcript(session.id) == []
   end
 
+  # Transcription runs beside the session process, so a client that joins
+  # meanwhile (a reconnect, another device) is attached at once and gets the
+  # turn: the user's words, then the reply.
+  @tag :groq
+  test "joining while a turn is transcribed attaches at once and keeps the turn",
+       %{socket: socket, topic: topic} do
+    :ok = Settings.put(["mouth"], %{Settings.get()["mouth"] | "provider" => "groq"})
+
+    first = start_talking(socket, topic)
+    Process.unlink(first.channel_pid)
+    say(first, "Front, center.")
+    assert_push "state", %{state: "thinking"}, 5_000
+
+    {:ok, %{state: "thinking"}, second} = join(socket, VoiceChannel, topic)
+
+    # Nothing of the turn reached the first client before it was taken over.
+    assert_receive %Message{event: "taken_over"}, 1_000
+    refute_received %Message{event: "caption"}
+
+    assert_push "caption", %{role: "user", text: text, final: true}, @reply_timeout
+    assert text =~ ~r/center/i
+    push(second, "pause", %{})
+    assert_push "state", %{state: "idle"}, @reply_timeout
+  end
+
   # The notes make the Brain answer with nothing, so the turn finishes without
   # the Mouth. Compaction is due after every reply here; it must not hold the
   # turn, and talking again must not stop it.

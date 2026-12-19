@@ -36,7 +36,7 @@ defmodule Iexcat.Voice.SessionServer do
   @idle_ms :timer.minutes(10)
   # Sentences the Mouth may synthesize beyond the last one the client played.
   @ahead 2
-  # Ears.finish waits up to 11 s for ElevenLabs while the server is busy.
+  # The server never blocks on a provider: transcription runs in a task.
   @call_timeout 15_000
   @speech {__MODULE__, :speech}
   @crashed "Something went wrong with that reply. Try again."
@@ -58,10 +58,12 @@ defmodule Iexcat.Voice.SessionServer do
     :ears,
     :settings,
     :task,
+    :transcribing,
     :compaction,
     :reply,
     :pending_user,
     :idle_timer,
+    deferred: [],
     state: :idle
   ]
 
@@ -121,7 +123,7 @@ defmodule Iexcat.Voice.SessionServer do
     end
 
     s =
-      %{s | channel: pid, channel_ref: Process.monitor(pid)}
+      %{s | channel: pid, channel_ref: Process.monitor(pid), deferred: []}
       |> stop_reply()
       |> cancel_ears()
       |> schedule_idle()
@@ -131,7 +133,7 @@ defmodule Iexcat.Voice.SessionServer do
 
   @impl true
   def handle_cast({:client, from, event}, %{channel: from} = s),
-    do: {:noreply, client_event(event, s)}
+    do: {:noreply, handle_client(event, s)}
 
   def handle_cast({:client, _from, _event}, s), do: {:noreply, s}
 
@@ -164,6 +166,20 @@ defmodule Iexcat.Voice.SessionServer do
     {:noreply, s}
   end
 
+  # The user's words are in: reply, then replay what the client sent meanwhile.
+  def handle_info({ref, result}, %{transcribing: %Task{ref: ref}} = s) do
+    Process.demonitor(ref, [:flush])
+    deferred = Enum.reverse(s.deferred)
+    s = %{s | transcribing: nil, deferred: []} |> transcribed(result)
+    {:noreply, Enum.reduce(deferred, s, &handle_client/2)}
+  end
+
+  def handle_info({:DOWN, ref, :process, _pid, reason}, %{transcribing: %Task{ref: ref}} = s) do
+    Logger.error("Session #{s.session_id}: transcription crashed (#{crash_kind(reason)})")
+    s = %{s | transcribing: nil, deferred: []} |> notify({:error, @crashed}) |> listen()
+    {:noreply, s}
+  end
+
   def handle_info({ref, :ok}, %{compaction: %Task{ref: ref}} = s) do
     Process.demonitor(ref, [:flush])
     {:noreply, %{s | compaction: nil}}
@@ -175,7 +191,12 @@ defmodule Iexcat.Voice.SessionServer do
   end
 
   def handle_info({:DOWN, ref, :process, _pid, _reason}, %{channel_ref: ref} = s) do
-    s = %{s | channel: nil, channel_ref: nil} |> stop_reply() |> cancel_ears() |> schedule_idle()
+    s =
+      %{s | channel: nil, channel_ref: nil, deferred: []}
+      |> stop_reply()
+      |> cancel_ears()
+      |> schedule_idle()
+
     {:noreply, s}
   end
 
@@ -196,6 +217,13 @@ defmodule Iexcat.Voice.SessionServer do
   end
 
   ## Client events
+
+  # While the last turn is transcribed, events wait, in order, as they would
+  # in the mailbox of a server blocked on the transcription.
+  defp handle_client(event, %{transcribing: %Task{}} = s),
+    do: %{s | deferred: [event | s.deferred]}
+
+  defp handle_client(event, s), do: client_event(event, s)
 
   defp client_event(:start, %{state: :idle} = s), do: listen(s)
   defp client_event(:start, s), do: s
@@ -228,16 +256,24 @@ defmodule Iexcat.Voice.SessionServer do
     %{s | ears: nil}
   end
 
+  # Transcribing can take long (an upload, a rate-limit wait), so it runs in
+  # a task: the server stays free for attach and the other calls meanwhile.
   defp end_user_turn(s) do
-    s = set_state(s, :thinking)
-    result = Ears.finish(s.ears)
-    s = %{s | ears: nil}
+    ears = s.ears
+    task = Task.async(fn -> Ears.finish(ears) end)
+    %{set_state(s, :thinking) | ears: nil, transcribing: task}
+  end
 
+  # With no client left there is nobody to reply to: the words wait as a
+  # pending user message, as if the reply had been stopped while thinking.
+  defp transcribed(s, result) do
     with {:ok, text} <- result,
          {:ok, message} <- save_user_text(s, text) do
-      %{s | pending_user: nil}
-      |> notify({:caption, :user, message.content, true})
-      |> start_reply(message)
+      s = %{s | pending_user: nil} |> notify({:caption, :user, message.content, true})
+
+      if s.channel,
+        do: start_reply(s, message),
+        else: listen(%{s | pending_user: message})
     else
       :blank -> listen(s)
       {:error, %ProviderError{} = e} -> s |> report(e) |> listen()
