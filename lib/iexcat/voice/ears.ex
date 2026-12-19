@@ -9,7 +9,9 @@ defmodule Iexcat.Voice.Ears do
       owns it: partials go to `notify` as `{:ears_partial, text}`, and
       `finish/1` commits and waits up to 10 s for the committed transcript.
 
-  A turn with under 0.3 s of audio returns `""` without a request.
+  A turn with under 0.3 s of audio, or with no sample louder than about
+  -50 dBFS (digital silence, a muted mic), returns `""` without a request:
+  Whisper turns silence into "Thank you." and similar.
 
   Call `begin/2` at the start of every turn and `finish/1` or `cancel/1` at
   its end.
@@ -25,6 +27,8 @@ defmodule Iexcat.Voice.Ears do
   @min_bytes div(@rate * 2 * 3, 10)
   @commit_timeout 10_000
   @default_stt_model "scribe_v2_realtime"
+  # Peak sample level (of 32767) at or below which a turn counts as silent.
+  @silence_peak 100
 
   @type ears_state :: map()
 
@@ -40,7 +44,7 @@ defmodule Iexcat.Voice.Ears do
         opts = %{model: model, language: ears["language"]}
         owner = self()
         relay = spawn(fn -> relay_init(owner, key, opts, notify) end)
-        %{provider: :elevenlabs, relay: relay, bytes: 0}
+        %{provider: :elevenlabs, relay: relay, bytes: 0, loud: false}
 
       _ ->
         %{provider: :elevenlabs, error: no_key(:elevenlabs)}
@@ -48,15 +52,16 @@ defmodule Iexcat.Voice.Ears do
   end
 
   def begin(%{"ears" => ears}, _notify) do
-    %{provider: :groq, model: ears["model"], language: ears["language"], pcm: []}
+    %{provider: :groq, model: ears["model"], language: ears["language"], pcm: [], loud: false}
   end
 
   @spec audio(ears_state(), binary()) :: ears_state()
-  def audio(%{provider: :groq, pcm: pcm} = state, chunk), do: %{state | pcm: [pcm, chunk]}
+  def audio(%{provider: :groq, pcm: pcm} = state, chunk),
+    do: %{state | pcm: [pcm, chunk], loud: state.loud or loud?(chunk)}
 
   def audio(%{provider: :elevenlabs, relay: relay} = state, chunk) do
     send(relay, {:audio, chunk})
-    %{state | bytes: state.bytes + byte_size(chunk)}
+    %{state | bytes: state.bytes + byte_size(chunk), loud: state.loud or loud?(chunk)}
   end
 
   def audio(state, _chunk), do: state
@@ -66,7 +71,7 @@ defmodule Iexcat.Voice.Ears do
 
   def finish(%{provider: :groq} = state) do
     case IO.iodata_to_binary(state.pcm) do
-      pcm when byte_size(pcm) < @min_bytes ->
+      pcm when byte_size(pcm) < @min_bytes or not state.loud ->
         {:ok, ""}
 
       pcm ->
@@ -80,7 +85,8 @@ defmodule Iexcat.Voice.Ears do
     end
   end
 
-  def finish(%{provider: :elevenlabs, relay: relay, bytes: bytes}) when bytes < @min_bytes do
+  def finish(%{provider: :elevenlabs, relay: relay, bytes: bytes, loud: loud})
+      when bytes < @min_bytes or not loud do
     send(relay, :cancel)
     {:ok, ""}
   end
@@ -112,6 +118,11 @@ defmodule Iexcat.Voice.Ears do
   end
 
   def cancel(_state), do: :ok
+
+  defp loud?(<<sample::signed-little-16, rest::binary>>),
+    do: abs(sample) > @silence_peak or loud?(rest)
+
+  defp loud?(_), do: false
 
   # The relay monitors its owner (so the owner never sees exit signals) and
   # traps exits from the socket process it links, recording an unexpected end

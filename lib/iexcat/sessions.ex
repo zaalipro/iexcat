@@ -26,6 +26,9 @@ defmodule Iexcat.Sessions do
   @spec get_session!(integer() | String.t()) :: Session.t()
   def get_session!(id), do: Repo.get!(Session, id)
 
+  @spec get_session(integer()) :: Session.t() | nil
+  def get_session(id), do: Repo.get(Session, id)
+
   @spec rename_session(Session.t(), String.t()) ::
           {:ok, Session.t()} | {:error, Ecto.Changeset.t()}
   def rename_session(%Session{} = session, title) do

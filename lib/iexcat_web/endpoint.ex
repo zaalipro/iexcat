@@ -15,6 +15,9 @@ defmodule IexcatWeb.Endpoint do
     websocket: [connect_info: [session: @session_options]],
     longpoll: [connect_info: [session: @session_options]]
 
+  # Live voice: 16 kHz PCM up and speech PCM down as binary frames.
+  socket "/socket", IexcatWeb.UserSocket, websocket: true, longpoll: false
+
   # Serve at "/" the static files from "priv/static" directory.
   #
   # When code reloading is disabled (e.g., in production),

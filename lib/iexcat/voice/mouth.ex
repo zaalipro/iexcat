@@ -66,10 +66,14 @@ defmodule Iexcat.Voice.Mouth do
     end
   end
 
-  # Looks the default voice up once for a whole text instead of per piece.
-  defp resolve_voice(%{"mouth" => %{"provider" => "groq"}} = settings), do: {:ok, settings}
+  @doc """
+  Fills in the default ElevenLabs voice when none is chosen, so a caller
+  speaking many pieces looks it up once instead of per piece.
+  """
+  @spec resolve_voice(map()) :: {:ok, map()} | {:error, ProviderError.t()}
+  def resolve_voice(%{"mouth" => %{"provider" => "groq"}} = settings), do: {:ok, settings}
 
-  defp resolve_voice(%{"mouth" => mouth} = settings) do
+  def resolve_voice(%{"mouth" => mouth} = settings) do
     with {:ok, key} <- key("elevenlabs", :elevenlabs),
          {:ok, voice_id} <- voice_id(key, mouth["voice_id"]) do
       {:ok, put_in(settings, ["mouth", "voice_id"], voice_id)}

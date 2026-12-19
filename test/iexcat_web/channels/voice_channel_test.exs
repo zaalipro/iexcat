@@ -1,0 +1,256 @@
+defmodule IexcatWeb.VoiceChannelTest do
+  use IexcatWeb.ChannelCase
+
+  alias Iexcat.{Auth, Projects, Sessions, Settings}
+  alias IexcatWeb.{UserSocket, VoiceChannel}
+  alias Phoenix.Socket.Message
+
+  # Real Ears, Brain and Mouth calls on free tiers.
+  @moduletag timeout: 300_000
+
+  # 100 ms of 16 kHz PCM16.
+  @frame 3_200
+  @reply_timeout 60_000
+
+  setup do
+    {:ok, project} = Projects.create_project("Voice test")
+    {:ok, session} = Sessions.create_session(project.id)
+
+    Enum.each(
+      [{"groq", "GROQ_API_KEY"}, {"brain", "GROQ_API_KEY"}, {"elevenlabs", "ELEVENLABS_API_KEY"}],
+      fn {name, var} ->
+        key = System.get_env(var)
+        if key not in [nil, ""], do: :ok = Settings.put_secret(name, key)
+      end
+    )
+
+    brain = Iexcat.Live.groq_brain()
+
+    :ok =
+      Settings.put(["ears"], %{
+        "provider" => "groq",
+        "model" => "whisper-large-v3-turbo",
+        "language" => "en"
+      })
+
+    :ok =
+      Settings.put(["brain"], %{
+        "format" => brain.format,
+        "base_url" => brain.base_url,
+        "model" => brain.model,
+        "effort" => nil
+      })
+
+    :ok = Settings.put(["mouth"], Iexcat.Live.test_mouth())
+    :ok = Settings.put(["memory", "enabled"], true)
+
+    token = Phoenix.Token.sign(@endpoint, "voice", %{gen: Auth.generation()})
+    {:ok, socket} = connect(UserSocket, %{"token" => token})
+
+    %{project: project, session: session, socket: socket, topic: "voice:#{session.id}"}
+  end
+
+  @tag :groq
+  test "a spoken question gets a spoken answer", %{socket: socket, topic: topic, session: session} do
+    channel = start_talking(socket, topic)
+    say(channel, "What is two plus two? Answer in one short sentence.")
+
+    assert_push "state", %{state: "thinking"}, 5_000
+    assert_push "audio", {:binary, <<turn::32, 0::16, rate::32, _pcm::binary>>}, @reply_timeout
+    assert rate > 8000
+
+    captions = play_reply(channel, turn)
+    assert Enum.any?(captions, &(&1 =~ ~r/\b(4|four)\b/i))
+    assert length(Sessions.transcript(session.id)) == 2
+  end
+
+  @tag :groq
+  test "interrupt stops audio and saves only what was heard",
+       %{socket: socket, topic: topic, session: session} do
+    channel = start_talking(socket, topic)
+    say(channel, "Count slowly from one to thirty, one number per sentence.")
+    assert_push "audio", {:binary, <<turn::32, _::binary>>}, @reply_timeout
+
+    # Ack finished sentences until the one that says "one" has been heard
+    # (a model may open with "Sure."), then interrupt.
+    hear_until(channel, turn, ~r/\b(one|1)\b/i)
+    push(channel, "interrupt", %{})
+
+    # Everything pushed before the server went back to listening was sent
+    # before the interrupt; nothing from the old turn may follow it.
+    flush_until_state("listening")
+    refute_push "audio", {:binary, <<^turn::32, _::binary>>}, 1_500
+
+    assert [%{role: "user"}, %{role: "assistant"} = assistant] = Sessions.transcript(session.id)
+    assert assistant.interrupted
+    assert assistant.content =~ ~r/\b(one|1)\b/i
+    refute assistant.content =~ ~r/\b(thirty|30)\b/i
+  end
+
+  @tag :groq
+  test "remember request saves memory and toasts",
+       %{socket: socket, topic: topic, project: project} do
+    channel = start_talking(socket, topic)
+    say(channel, "Please remember that my favourite colour is green.")
+
+    assert_push "toast", %{text: "Saved to memory" <> _}, @reply_timeout
+    assert Projects.read_memory(project) =~ ~r/green/i
+  end
+
+  @tag :groq
+  test "silent turn is ignored", %{socket: socket, topic: topic, session: session} do
+    channel = start_talking(socket, topic)
+
+    push(channel, "turn_start", %{})
+    for _ <- 1..6, do: push(channel, "audio", {:binary, :binary.copy(<<0, 0>>, div(@frame, 2))})
+    push(channel, "turn_end", %{})
+
+    assert_push "state", %{state: "listening"}, 5_000
+    assert Sessions.transcript(session.id) == []
+  end
+
+  @tag :groq
+  test "invalid mouth key surfaces one error and returns to listening",
+       %{socket: socket, topic: topic} do
+    mouth = %{
+      Settings.get()["mouth"]
+      | "provider" => "elevenlabs",
+        "model" => "eleven_flash_v2_5",
+        "voice_id" => "cgSgspJ2msm6clMCkdW9",
+        "voice_name" => "Jessica"
+    }
+
+    :ok = Settings.put(["mouth"], mouth)
+    :ok = Settings.put_secret("elevenlabs", "sk_invalid")
+
+    channel = start_talking(socket, topic)
+    say(channel, "What is two plus two? Answer in one short sentence.")
+
+    assert_push "error",
+                %{text: "ElevenLabs rejected the key. Update it in Settings."},
+                @reply_timeout
+
+    assert_push "state", %{state: "listening"}, 5_000
+    refute_push "error", _, 1_000
+  end
+
+  @tag :groq
+  test "rejoin during a turn resyncs state and drops stale audio",
+       %{socket: socket, topic: topic} do
+    channel = start_talking(socket, topic)
+    say(channel, "What is two plus two? Answer in one short sentence.")
+    assert_push "audio", {:binary, <<old_turn::32, _::binary>>}, @reply_timeout
+
+    Process.unlink(channel.channel_pid)
+    ref = leave(channel)
+    assert_reply ref, :ok
+    flush_pushes()
+
+    {:ok, %{state: state}, channel} = join(socket, VoiceChannel, topic)
+    assert state in ["speaking", "listening"]
+
+    push(channel, "turn_start", %{})
+    refute_push "audio", {:binary, <<^old_turn::32, _::binary>>}, 2_000
+  end
+
+  test "socket refuses a token from an old generation" do
+    token = Phoenix.Token.sign(@endpoint, "voice", %{gen: Auth.generation()})
+    assert {:ok, _socket} = connect(UserSocket, %{"token" => token})
+
+    :ok = Auth.rotate_generation()
+    assert :error = connect(UserSocket, %{"token" => token})
+    assert :error = connect(UserSocket, %{})
+  end
+
+  test "the newest channel takes the session over", %{socket: socket, topic: topic} do
+    {:ok, %{state: "idle"}, first} = join(socket, VoiceChannel, topic)
+    Process.unlink(first.channel_pid)
+    ref = Process.monitor(first.channel_pid)
+
+    {:ok, %{state: "idle"}, _second} = join(socket, VoiceChannel, topic)
+    assert_push "taken_over", %{}
+    assert_receive {:DOWN, ^ref, :process, _, {:shutdown, :taken_over}}
+  end
+
+  test "joining an unknown session is refused", %{socket: socket} do
+    assert {:error, %{reason: "not found"}} = join(socket, VoiceChannel, "voice:999999")
+    assert {:error, %{reason: "not found"}} = join(socket, VoiceChannel, "voice:abc")
+  end
+
+  defp start_talking(socket, topic) do
+    {:ok, %{state: "idle"}, channel} = join(socket, VoiceChannel, topic)
+    push(channel, "start", %{})
+    assert_push "state", %{state: "listening"}, 1_000
+    channel
+  end
+
+  # Pushes a committed speech fixture as 100 ms frames between turn_start and turn_end.
+  defp say(channel, phrase) do
+    %{pcm16k: pcm} = Test.Speech.say(phrase)
+    push(channel, "turn_start", %{})
+    for frame <- frames(pcm), do: push(channel, "audio", {:binary, frame})
+    push(channel, "turn_end", %{})
+  end
+
+  defp frames(<<frame::binary-size(@frame), rest::binary>>), do: [frame | frames(rest)]
+  defp frames(""), do: []
+  defp frames(tail), do: [tail]
+
+  # Plays the reply like the browser: acks every finished sentence until the
+  # session is back to listening. Returns the assistant captions in order.
+  defp play_reply(channel, turn, captions \\ []) do
+    receive do
+      %Message{event: "caption", payload: %{role: "assistant", text: text}} ->
+        play_reply(channel, turn, captions ++ [text])
+
+      %Message{event: "sentence_done", payload: %{turn: ^turn, idx: idx}} ->
+        push(channel, "played", %{"turn" => turn, "idx" => idx})
+        play_reply(channel, turn, captions)
+
+      %Message{event: "state", payload: %{state: "listening"}} ->
+        captions
+
+      %Message{event: "error", payload: %{text: text}} ->
+        flunk("session error: #{text}")
+    after
+      @reply_timeout -> flunk("the reply did not finish")
+    end
+  end
+
+  # Acks finished sentences until one matching `regex` was acked (at most 3).
+  defp hear_until(channel, turn, regex, captions \\ [], acked \\ 0) do
+    receive do
+      %Message{event: "caption", payload: %{role: "assistant", text: text}} ->
+        hear_until(channel, turn, regex, captions ++ [text], acked)
+
+      %Message{event: "sentence_done", payload: %{turn: ^turn, idx: idx}} ->
+        push(channel, "played", %{"turn" => turn, "idx" => idx})
+
+        if Enum.at(captions, idx, "") =~ regex or acked + 1 >= 3,
+          do: :ok,
+          else: hear_until(channel, turn, regex, captions, acked + 1)
+
+      %Message{event: "error", payload: %{text: text}} ->
+        flunk("session error: #{text}")
+    after
+      @reply_timeout -> flunk("no sentence finished")
+    end
+  end
+
+  defp flush_until_state(state) do
+    receive do
+      %Message{event: "state", payload: %{state: ^state}} -> :ok
+      %Message{} -> flush_until_state(state)
+    after
+      5_000 -> flunk("the session did not go back to #{state}")
+    end
+  end
+
+  defp flush_pushes do
+    receive do
+      %Message{} -> flush_pushes()
+    after
+      0 -> :ok
+    end
+  end
+end
