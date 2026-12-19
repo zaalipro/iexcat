@@ -16,7 +16,7 @@ defmodule Iexcat.Sessions.Session do
   def changeset(session, attrs) do
     session
     |> cast(attrs, [:title, :summary])
-    |> update_change(:title, &String.trim/1)
+    |> update_change(:title, &(&1 && String.trim(&1)))
     |> validate_required([:title])
     |> validate_length(:title, max: 200)
   end

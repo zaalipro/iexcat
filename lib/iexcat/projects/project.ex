@@ -17,7 +17,7 @@ defmodule Iexcat.Projects.Project do
   def changeset(project, attrs) do
     project
     |> cast(attrs, [:name, :slug])
-    |> update_change(:name, &String.trim/1)
+    |> update_change(:name, &(&1 && String.trim(&1)))
     |> validate_required([:name, :slug])
     |> validate_length(:name, max: 200)
     |> unique_constraint(:slug)
