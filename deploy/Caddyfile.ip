@@ -1,7 +1,10 @@
 # Let's Encrypt issues IP-address certificates only on the short-lived profile.
 # The site isn't on 443, so the TLS-ALPN challenge can't reach Caddy; port 80
 # (HTTP-01) must stay open for issuance and for the renewals every few days.
+# Browsers send no SNI for an IP address, and inside the container the local
+# address is Docker's, not the public one: default_sni picks the certificate.
 {
+	default_sni {$IEXCAT_PUBLIC_IP}
 	cert_issuer acme {
 		profile shortlived
 		disable_tlsalpn_challenge

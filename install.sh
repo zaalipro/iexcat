@@ -234,7 +234,7 @@ if [ "$MODE" = server ] && [ -z "$DOMAIN" ]; then
     sleep 3
   done
   if [ -z "$cert" ]; then
-    printf 'https://{$IEXCAT_PUBLIC_IP}:{$IEXCAT_PUBLIC_PORT} {\n\ttls internal\n\treverse_proxy app:4000 {\n\t\theader_up X-Forwarded-Port {http.request.port}\n\t}\n}\n' >Caddyfile
+    printf '{\n\tdefault_sni {$IEXCAT_PUBLIC_IP}\n}\n\nhttps://{$IEXCAT_PUBLIC_IP}:{$IEXCAT_PUBLIC_PORT} {\n\ttls internal\n\treverse_proxy app:4000 {\n\t\theader_up X-Forwarded-Port {http.request.port}\n\t}\n}\n' >Caddyfile
     docker compose restart caddy
     say ""
     say "Let's Encrypt could not issue a certificate for $PUBLIC_IP. Check that port 80 is open, then run this again."
