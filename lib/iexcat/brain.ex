@@ -47,6 +47,10 @@ defmodule Iexcat.Brain do
   @spec stream(config(), Request.t(), (event() -> any())) ::
           {:ok, result()} | {:error, ProviderError.t()}
   def stream(config, %Request{} = request, on_event) do
+    with :ok <- check_base(config), do: do_stream(config, request, on_event)
+  end
+
+  defp do_stream(config, request, on_event) do
     adapter = adapter(config.format)
     {path, body} = adapter.request(config, request)
 
@@ -78,7 +82,7 @@ defmodule Iexcat.Brain do
         finish_stream(adapter, resp, request, on_event)
 
       {:ok, resp} ->
-        {:error, error(resp.status, resp.body, request)}
+        {:error, error(resp.status, decode_body(resp.body), request)}
 
       {:error, exception} ->
         {:error, ProviderError.network(:brain, exception)}
@@ -90,6 +94,10 @@ defmodule Iexcat.Brain do
           | {:ok, [String.t()], [suggested_base: String.t()]}
           | {:error, ProviderError.t()}
   def list_models(config) do
+    with :ok <- check_base(config), do: do_list_models(config)
+  end
+
+  defp do_list_models(config) do
     base = base_url(config)
 
     case fetch_models(base <> "/models", config) do
@@ -199,6 +207,28 @@ defmodule Iexcat.Brain do
   defp adapter("openai_responses"), do: OpenAIResponses
 
   defp base_url(config), do: config.base_url |> String.trim() |> String.trim_trailing("/")
+
+  # Req raises on a URL without an http(s) scheme and host (e.g. the unset default "").
+  defp check_base(config) do
+    case URI.parse(base_url(config)) do
+      %URI{scheme: scheme, host: host}
+      when scheme in ["http", "https"] and host not in [nil, ""] ->
+        :ok
+
+      _ ->
+        {:error, %ProviderError{provider: :brain, kind: :not_found, detail: "Invalid base URL."}}
+    end
+  end
+
+  # Streamed (into:) responses are not JSON-decoded by Req.
+  defp decode_body(body) when is_binary(body) do
+    case Jason.decode(body) do
+      {:ok, decoded} -> decoded
+      _ -> body
+    end
+  end
+
+  defp decode_body(body), do: body
 
   defp fold(adapter, events, acc, on_event) do
     Enum.reduce_while(events, {:ok, acc}, fn %{data: data}, {:ok, acc} ->

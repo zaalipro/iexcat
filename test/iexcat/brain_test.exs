@@ -82,6 +82,20 @@ defmodule Iexcat.BrainTest do
     assert is_integer(ms) and ms > 0
   end
 
+  test "an unset or malformed base url is an error, not a crash" do
+    request = %Request{messages: [%{role: :user, content: "Hi"}]}
+
+    for base <- ["", "  ", "api.example.com/v1", "localhost:1"] do
+      config = %{@groq | base_url: base}
+      assert {:error, %Iexcat.ProviderError{kind: :not_found}} = Brain.list_models(config)
+
+      assert {:error, %Iexcat.ProviderError{kind: :not_found}} =
+               Brain.stream(config, request, fn _ -> :ok end)
+
+      assert {:error, %Iexcat.ProviderError{kind: :not_found}} = Brain.test_connection(config)
+    end
+  end
+
   defp assert_streams_text(config) do
     request = %Request{
       system: "Answer in one short sentence.",

@@ -2,9 +2,11 @@ defmodule Iexcat.Brain.Anthropic do
   @moduledoc """
   Anthropic Messages: `POST {base}/messages` with `x-api-key` and
   `anthropic-version`, streamed as SSE. Effort maps to
-  `thinking: %{type: "enabled", budget_tokens: …}` with `max_tokens` raised above
-  the budget; thinking deltas are ignored. Consecutive tool results are merged
-  into one user message, as the API requires.
+  `thinking: %{type: "adaptive"}` plus `output_config: %{effort: …}`: current
+  Claude models (4.6 and later) reject `budget_tokens` with a 400. Thinking
+  deltas are ignored and thinking blocks are not sent back (the API accepts
+  their omission). Consecutive tool results are merged into one user message,
+  as the API requires.
   """
 
   @behaviour Iexcat.Brain
@@ -12,9 +14,10 @@ defmodule Iexcat.Brain.Anthropic do
   alias Iexcat.Brain
 
   @version "2023-06-01"
-  # Room for a spoken reply (or a compaction summary) on top of any thinking budget.
-  @reply_tokens 4096
-  @budgets %{"low" => 1024, "medium" => 4096, "high" => 16384, "max" => 32000}
+  # Thinking counts toward max_tokens, and current models think by default, so
+  # leave room for it plus a spoken reply or a compaction summary. Streaming
+  # keeps a large value safe from HTTP timeouts.
+  @max_tokens 32_000
 
   @impl true
   def headers(config) do
@@ -24,18 +27,19 @@ defmodule Iexcat.Brain.Anthropic do
 
   @impl true
   def request(config, request) do
-    budget = @budgets[request.effort]
+    effort = request.effort
 
     body =
       %{
         model: config.model,
         stream: true,
-        max_tokens: (budget || 0) + @reply_tokens,
+        max_tokens: @max_tokens,
         messages: messages(request.messages)
       }
       |> Brain.put_if(:system, request.system)
       |> Brain.put_if(:tools, Enum.map(request.tools, &tool/1))
-      |> Brain.put_if(:thinking, budget && %{type: "enabled", budget_tokens: budget})
+      |> Brain.put_if(:thinking, effort && %{type: "adaptive"})
+      |> Brain.put_if(:output_config, effort && %{effort: effort})
 
     {"/messages", body}
   end
