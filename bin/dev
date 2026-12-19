@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Dev runner: runs a command (mix, iex, elixir) with the project's pinned
+# Erlang/Elixir toolchain, installing it on first use from Hex's prebuilt builds.
+#
+#   bin/dev mix test
+#   bin/dev iex -S mix phx.server
+#
+# Provider keys for live tests are loaded from ~/.config/iexcat-dev/keys.env
+# (never committed). Linux x86_64 only; on macOS use ./install.sh --local.
+set -euo pipefail
+
+OTP_VERSION="28.5.0.9"
+OTP_SHA256="3ad819b0b70b89312b7a9420ed0f77448a1f5970a5fb577bd44321231496c15d"
+ELIXIR_VERSION="1.19.7"
+ELIXIR_SHA256="3e76be45d819bc65f238c308ad29bcc91e06effeb6508a92f57dd65f48371e5c"
+
+ROOT="${IEXCAT_TOOLCHAIN:-$HOME/.local/share/iexcat-toolchain}"
+OTP_DIR="$ROOT/otp"
+ELIXIR_DIR="$ROOT/elixir"
+
+install_toolchain() {
+  echo "Installing OTP $OTP_VERSION and Elixir $ELIXIR_VERSION into $ROOT" >&2
+  mkdir -p "$ROOT/dl"
+  curl -fsSLo "$ROOT/dl/otp.tar.gz" "https://builds.hex.pm/builds/otp/ubuntu-24.04/OTP-$OTP_VERSION.tar.gz"
+  curl -fsSLo "$ROOT/dl/elixir.zip" "https://builds.hex.pm/builds/elixir/v$ELIXIR_VERSION-otp-28.zip"
+  echo "$OTP_SHA256  $ROOT/dl/otp.tar.gz" | sha256sum -c - >/dev/null
+  echo "$ELIXIR_SHA256  $ROOT/dl/elixir.zip" | sha256sum -c - >/dev/null
+  rm -rf "$OTP_DIR" "$ELIXIR_DIR"
+  mkdir -p "$OTP_DIR" "$ELIXIR_DIR"
+  tar -xzf "$ROOT/dl/otp.tar.gz" -C "$OTP_DIR" --strip-components=1
+  (cd "$OTP_DIR" && ./Install -minimal "$OTP_DIR" >/dev/null)
+  unzip -q "$ROOT/dl/elixir.zip" -d "$ELIXIR_DIR"
+}
+
+[ -x "$ELIXIR_DIR/bin/elixir" ] || install_toolchain
+
+export PATH="$OTP_DIR/bin:$ELIXIR_DIR/bin:$PATH"
+export MIX_HOME="$ROOT/mix"
+export HEX_HOME="$ROOT/hex"
+export ERL_AFLAGS="${ERL_AFLAGS:--kernel shell_history enabled}"
+
+if [ ! -f "$MIX_HOME/archives/hex"*/hex*/ebin/hex.app ] 2>/dev/null; then
+  mix local.hex --force --if-missing >/dev/null
+  mix local.rebar --force --if-missing >/dev/null
+fi
+
+KEYS="$HOME/.config/iexcat-dev/keys.env"
+if [ -f "$KEYS" ]; then
+  set -a
+  # shellcheck disable=SC1090
+  . "$KEYS"
+  set +a
+fi
+
+export IEXCAT_DATA_DIR="${IEXCAT_DATA_DIR:-$PWD/tmp/data}"
+
+exec "$@"
