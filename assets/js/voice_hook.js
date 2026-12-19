@@ -91,7 +91,7 @@ export const Voice = {
     if (this.vad) this.vad.destroy().catch(() => {})
     if (this.stream) this.stream.getTracks().forEach(t => t.stop())
     if (this.socket) this.socket.disconnect()
-    if (this.ctx) this.ctx.close()
+    if (this.ctx) this.ctx.close().catch(() => {})
     this.vad = this.stream = this.socket = this.channel = this.ctx = null
     this.state = "idle"
   },
@@ -100,6 +100,9 @@ export const Voice = {
   tap() {
     if (!this.el.dataset.sessionId) return
     if (!this.ctx) return this.begin()
+    // iOS leaves the context "interrupted" after a call or backgrounding and
+    // may only resume it inside a user gesture.
+    if (this.ctx.state !== "running") this.ctx.resume()
     if (!this.channel) return this.join(true)
 
     if (this.state === "idle") this.channel.push("start")
@@ -115,26 +118,44 @@ export const Voice = {
     this.player.onSentencePlayed((turn, idx) => {
       if (this.channel) this.channel.push("played", {turn, idx})
     })
-    this.socket = new Socket("/socket", {params: {token: this.el.dataset.token}})
+    // Read on every (re)connect: the token expires after a day, and the
+    // LiveView renders a fresh one whenever it remounts.
+    this.socket = new Socket("/socket", {params: () => ({token: this.el.dataset.token})})
     this.socket.connect()
     this.join(true)
     this.tick()
-    this.startMic().catch(error => {
+    const ctx = this.ctx
+    this.startMic(ctx).catch(error => {
+      if (this.ctx !== ctx) return
       console.error(`Microphone failed: ${error.name}: ${error.message}\n${error.stack}`)
       this.shutdown()
-      this.note("Allow the microphone for this site, then tap the orb again.")
+      this.note(
+        error.name === "NotFoundError"
+          ? "Connect a microphone, then tap the orb again."
+          : "Allow the microphone for this site, then tap the orb again."
+      )
     })
   },
 
   // The VAD model loads first, so it is ready before the mic gives audio.
-  async startMic() {
-    this.vad = await MicVAD.new({
+  // `ctx` tells whether the hook was shut down (destroyed, or the session
+  // left the page) while a step was pending: then the mic is released.
+  async startMic(ctx) {
+    const stale = () => this.ctx !== ctx
+    const vad = await MicVAD.new({
       model: "v5",
       baseAssetPath: "/vad/",
       onnxWASMBasePath: "/vad/",
       audioContext: this.ctx,
       startOnLoad: false,
-      getStream: async () => (this.stream = await navigator.mediaDevices.getUserMedia({audio: MIC})),
+      getStream: async () => {
+        const stream = await navigator.mediaDevices.getUserMedia({audio: MIC})
+        if (stale()) {
+          stream.getTracks().forEach(t => t.stop())
+          throw new Error("The voice client was closed")
+        }
+        return (this.stream = stream)
+      },
       pauseStream: async () => {},
       resumeStream: async stream => stream,
       onSpeechStart: () => this.speechStart(),
@@ -143,9 +164,12 @@ export const Voice = {
       onVADMisfire: () => { this.pending = null },
       ...vadOptions(this.settings),
     })
-    await this.vad.start()
+    if (stale()) return
+    this.vad = vad
+    await vad.start()
 
-    await this.ctx.audioWorklet.addModule("/assets/js/capture_worklet.js")
+    await ctx.audioWorklet.addModule("/assets/js/capture_worklet.js")
+    if (stale()) return
     const capture = new AudioWorkletNode(this.ctx, "capture")
     capture.port.onmessage = ({data}) => this.frame(data)
     this.ctx.createMediaStreamSource(this.stream).connect(capture)
