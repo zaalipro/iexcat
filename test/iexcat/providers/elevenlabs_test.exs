@@ -37,7 +37,9 @@ defmodule Iexcat.Providers.ElevenLabsTest do
   end
 
   test "speak_stream yields whole-sample pcm" do
-    {:ok, [voice | _]} = ElevenLabs.list_voices(key())
+    # The free plan can only use premade voices through the API.
+    {:ok, voices} = ElevenLabs.list_voices(key())
+    voice = Enum.find(voices, &(&1.category == "premade"))
     me = self()
 
     settings = %{

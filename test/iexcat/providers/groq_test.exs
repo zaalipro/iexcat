@@ -14,6 +14,7 @@ defmodule Iexcat.Providers.GroqTest do
     assert is_list(chat)
   end
 
+  @tag :groq_tts
   test "speak returns pcm and a sample rate" do
     assert {:ok, %{pcm: pcm, rate: rate}} =
              Groq.speak(key(), "Hello there.", "canopylabs/orpheus-v1-english", "troy")
@@ -22,6 +23,7 @@ defmodule Iexcat.Providers.GroqTest do
     assert byte_size(pcm) > rate
   end
 
+  @tag :groq_tts
   test "speech round-trips through whisper" do
     %{wav16k: wav} = Test.Speech.say("Hello there, how are you today?")
 

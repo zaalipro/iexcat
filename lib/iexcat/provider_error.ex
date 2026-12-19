@@ -111,8 +111,11 @@ defmodule Iexcat.ProviderError do
       status == 401 ->
         :auth
 
-      status == 402 ->
+      status == 402 and String.contains?(text, ["credit", "quota", "balance"]) ->
         :quota
+
+      status == 402 ->
+        :forbidden
 
       status == 403 ->
         :forbidden

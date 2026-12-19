@@ -12,8 +12,28 @@ live_tags = [
 
 missing = for {tag, vars} <- live_tags, not present?.(vars), do: tag
 
+# Groq text-to-speech needs the Orpheus terms accepted once on the Groq account.
+missing =
+  cond do
+    :groq in missing ->
+      [:groq_tts | missing]
+
+    Iexcat.Live.groq_tts?() ->
+      missing
+
+    true ->
+      IO.puts(
+        "Excluded :groq_tts tests: accept the Orpheus terms at " <>
+          "https://console.groq.com/playground?model=canopylabs%2Forpheus-v1-english"
+      )
+
+      [:groq_tts | missing]
+  end
+
 if missing != [] do
-  IO.puts("Excluded live tests (missing keys): #{Enum.map_join(missing, ", ", &inspect/1)}")
+  IO.puts(
+    "Excluded live tests (missing keys or access): #{Enum.map_join(missing, ", ", &inspect/1)}"
+  )
 end
 
 ExUnit.start(exclude: missing, timeout: 120_000)
