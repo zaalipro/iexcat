@@ -38,12 +38,15 @@ if config_env() != :test do
   encoded =
     System.get_env("IEXCAT_ENCRYPTION_KEY") ||
       if config_env() == :prod,
-        do: raise("environment variable IEXCAT_ENCRYPTION_KEY is missing (base64 of 32 bytes)"),
+        do: raise("IEXCAT_ENCRYPTION_KEY is missing. Generate one with: openssl rand -base64 32"),
         else: "ZGV2LW9ubHktaWV4Y2F0LWVuY3J5cHRpb24ta2V5ISE="
 
   case Base.decode64(encoded) do
-    {:ok, <<_::binary-32>> = key} -> config :iexcat, :encryption_key, key
-    _ -> raise "IEXCAT_ENCRYPTION_KEY must be base64 of exactly 32 bytes"
+    {:ok, <<_::binary-32>> = key} ->
+      config :iexcat, :encryption_key, key
+
+    _ ->
+      raise "IEXCAT_ENCRYPTION_KEY must be base64 of exactly 32 bytes (openssl rand -base64 32)"
   end
 end
 
@@ -71,18 +74,6 @@ if config_env() == :prod do
     System.get_env("SECRET_KEY_BASE") ||
       raise "SECRET_KEY_BASE is missing. Generate one with: openssl rand -base64 48"
 
-  encryption_key =
-    with value when is_binary(value) <- System.get_env("IEXCAT_ENCRYPTION_KEY"),
-         {:ok, <<_::binary-size(32)>> = key} <- Base.decode64(value) do
-      key
-    else
-      _ ->
-        raise "IEXCAT_ENCRYPTION_KEY is missing or is not base64 of 32 bytes. " <>
-                "Generate one with: openssl rand -base64 32"
-    end
-
-  config :iexcat, :encryption_key, encryption_key
-  config :iexcat, :password_hash, System.get_env("IEXCAT_PASSWORD_HASH")
   config :iexcat, :dns_cluster_query, System.get_env("DNS_CLUSTER_QUERY")
 
   # PHX_HOST is the domain, the public IP or localhost. The browser's origin is
