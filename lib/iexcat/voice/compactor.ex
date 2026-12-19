@@ -26,6 +26,14 @@ defmodule Iexcat.Voice.Compactor do
   @spec compact(Sessions.Session.t(), Iexcat.Projects.Project.t(), map(), Brain.config()) ::
           {:ok, String.t()} | {:error, ProviderError.t()}
   def compact(session, project, settings, brain_config) do
+    # One compaction per session at a time, each starting from the summary
+    # the previous one wrote. The lock goes with its holder if it is killed.
+    :global.trans({{__MODULE__, session.id}, self()}, fn ->
+      fold(Sessions.get_session!(session.id), project, settings, brain_config)
+    end)
+  end
+
+  defp fold(session, project, settings, brain_config) do
     memory = settings["memory"]
     keep = memory["keep_recent"]
     active = Sessions.active_messages(session.id)

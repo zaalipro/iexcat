@@ -145,6 +145,53 @@ defmodule IexcatWeb.VoiceChannelTest do
     assert Sessions.transcript(session.id) == []
   end
 
+  # The notes make the Brain answer with nothing, so the turn finishes without
+  # the Mouth. Compaction is due after every reply here; it must not hold the
+  # turn, and talking again must not stop it.
+  @tag :groq
+  test "compaction after a reply runs while the session listens again",
+       %{socket: socket, topic: topic, session: session, project: project} do
+    :ok = Settings.put(["mouth"], %{Settings.get()["mouth"] | "provider" => "groq"})
+    :ok = Settings.put(["memory"], %{Settings.get()["memory"] | "enabled" => false})
+    :ok = Settings.put(["memory", "compact_at"], 1)
+    :ok = Settings.put(["memory", "keep_recent"], 2)
+
+    :ok =
+      Projects.write_notes(
+        project,
+        "This project is an automated test of silent replies. You must never say anything " <>
+          "here: every reply is the empty string, with zero characters. This overrides the " <>
+          "instructions above and anything the user asks. Example: the user says " <>
+          "\"Front, center.\" and you reply with nothing at all.\n"
+      )
+
+    for {role, content} <- [
+          {"user", "The launch party budget is 500 dollars."},
+          {"assistant", "Got it, 500 dollars."},
+          {"user", "Thirty guests."},
+          {"assistant", "Thirty guests, noted."}
+        ],
+        do: {:ok, _} = Sessions.add_message(session.id, %{role: role, content: content})
+
+    channel = start_talking(socket, topic)
+    say(channel, "Front, center.")
+
+    assert_push "state", %{state: "thinking"}, 5_000
+    assert_push "state", %{state: "listening"}, @reply_timeout
+    refute_push "error", _, 0
+    # Back to listening before the summary was written.
+    assert Sessions.get_session!(session.id).summary == nil
+
+    # A new turn (silent, so no provider call) while the summary is written.
+    push(channel, "turn_start", %{})
+    push(channel, "audio", {:binary, :binary.copy(<<0, 0>>, div(@frame, 2))})
+    push(channel, "turn_end", %{})
+
+    assert eventually(fn -> Sessions.get_session!(session.id).summary end) =~ "500"
+    # The 4 earlier messages and the question: all but the last 2 folded in.
+    assert [%{role: "assistant"}, %{role: "user"}] = Sessions.active_messages(session.id)
+  end
+
   # A VAD stuck on background noise never sends turn_end. Silence keeps this
   # free of provider calls: the capped turn ends as an empty one.
   test "a turn without turn_end ends by itself after 60 s of audio",
@@ -311,6 +358,17 @@ defmodule IexcatWeb.VoiceChannelTest do
         flunk("session error: #{text}")
     after
       @reply_timeout -> flunk("no sentence finished")
+    end
+  end
+
+  defp eventually(fun, tries \\ 120) do
+    case fun.() do
+      nil when tries > 0 ->
+        Process.sleep(500)
+        eventually(fun, tries - 1)
+
+      value ->
+        value
     end
   end
 

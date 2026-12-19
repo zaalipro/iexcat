@@ -18,7 +18,9 @@ defmodule Iexcat.Voice.SessionServer do
   reaches the client. The Mouth runs at most two sentences ahead of what the
   client confirmed `played`, and the assistant message keeps only played
   sentences. Settings are read when the user starts talking, so changes apply
-  from the next turn. The process stops after 10 minutes with no channel
+  from the next turn. Compaction after a reply runs in its own task once the
+  reply task is done, so the session is already listening again and a new
+  turn does not stop it. The process stops after 10 minutes with no channel
   attached, or paused.
   """
 
@@ -56,6 +58,7 @@ defmodule Iexcat.Voice.SessionServer do
     :ears,
     :settings,
     :task,
+    :compaction,
     :reply,
     :pending_user,
     :idle_timer,
@@ -149,7 +152,7 @@ defmodule Iexcat.Voice.SessionServer do
     s = %{s | task: nil}
 
     case result do
-      :ok -> {:noreply, maybe_finish(s)}
+      {:ok, usage} -> {:noreply, s |> compact_if_due(usage) |> maybe_finish()}
       {:error, %ProviderError{} = e} -> {:noreply, s |> drop_reply() |> report(e) |> listen()}
     end
   end
@@ -159,6 +162,16 @@ defmodule Iexcat.Voice.SessionServer do
 
     s = %{s | task: nil} |> drop_reply() |> notify({:error, @crashed}) |> listen()
     {:noreply, s}
+  end
+
+  def handle_info({ref, :ok}, %{compaction: %Task{ref: ref}} = s) do
+    Process.demonitor(ref, [:flush])
+    {:noreply, %{s | compaction: nil}}
+  end
+
+  def handle_info({:DOWN, ref, :process, _pid, reason}, %{compaction: %Task{ref: ref}} = s) do
+    Logger.error("Session #{s.session_id}: compaction crashed (#{crash_kind(reason)})")
+    {:noreply, %{s | compaction: nil}}
   end
 
   def handle_info({:DOWN, ref, :process, _pid, _reason}, %{channel_ref: ref} = s) do
@@ -435,7 +448,7 @@ defmodule Iexcat.Voice.SessionServer do
 
       with {:ok, usage, ctx} <- converse(ctx, ctx.request, flags) do
         send(ctx.server, {:turn, ctx.turn, :replied})
-        compact_if_due(ctx, usage)
+        {:ok, usage}
       end
     end
   catch
@@ -544,20 +557,31 @@ defmodule Iexcat.Voice.SessionServer do
     %{role: :tool, tool_call_id: call.id, name: call.name, content: content}
   end
 
-  defp compact_if_due(ctx, usage) do
-    if Compactor.due?(usage.input_tokens, ctx.settings) do
-      session = Sessions.get_session!(ctx.session_id)
+  ## Compaction after a reply (one at a time, never killed by a new turn)
 
-      case Compactor.compact(session, ctx.project, ctx.settings, ctx.brain) do
-        {:ok, _summary} ->
-          :ok
-
-        {:error, e} ->
-          Logger.warning("Session #{ctx.session_id}: compaction failed with #{e.kind}")
-          :ok
-      end
+  defp compact_if_due(%{compaction: nil} = s, usage) do
+    if Compactor.due?(usage.input_tokens, s.settings) do
+      session_id = s.session_id
+      %{s | compaction: Task.async(fn -> compact(session_id) end)}
     else
-      :ok
+      s
+    end
+  end
+
+  defp compact_if_due(s, _usage), do: s
+
+  defp compact(session_id) do
+    settings = Settings.get()
+    session = Sessions.get_session!(session_id)
+    project = Projects.get_project!(session.project_id)
+
+    case Compactor.compact(session, project, settings, brain_config(settings)) do
+      {:ok, _summary} ->
+        :ok
+
+      {:error, e} ->
+        Logger.warning("Session #{session_id}: compaction failed with #{e.kind}")
+        :ok
     end
   end
 
