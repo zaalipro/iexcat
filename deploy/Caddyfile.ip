@@ -1,0 +1,15 @@
+# Let's Encrypt issues IP-address certificates only on the short-lived profile.
+# The site isn't on 443, so the TLS-ALPN challenge can't reach Caddy; port 80
+# (HTTP-01) must stay open for issuance and for the renewals every few days.
+{
+	cert_issuer acme {
+		profile shortlived
+		disable_tlsalpn_challenge
+	}
+}
+
+https://{$IEXCAT_PUBLIC_IP}:{$IEXCAT_PUBLIC_PORT} {
+	reverse_proxy app:4000 {
+		header_up X-Forwarded-Port {http.request.port}
+	}
+}

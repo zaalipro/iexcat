@@ -1,0 +1,12 @@
+# Local mode (install.sh --local): the app only, on http://localhost:4000. No Caddy;
+# browsers treat localhost as secure, so the microphone works.
+services:
+  app:
+    image: ${IEXCAT_IMAGE:-ghcr.io/zaalipro/iexcat:latest}
+    restart: unless-stopped
+    env_file: .env
+    user: "${IEXCAT_UID:-1000}:${IEXCAT_GID:-1000}"
+    ports:
+      - "127.0.0.1:4000:4000"
+    volumes:
+      - ./data:/data
