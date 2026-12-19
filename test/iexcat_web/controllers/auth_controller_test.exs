@@ -1,0 +1,64 @@
+defmodule IexcatWeb.AuthControllerTest do
+  use IexcatWeb.ConnCase
+
+  alias Iexcat.Auth
+
+  setup do
+    previous = System.get_env("IEXCAT_PASSWORD_HASH")
+    System.put_env("IEXCAT_PASSWORD_HASH", Argon2.hash_pwd_salt("correct horse"))
+
+    on_exit(fn ->
+      if previous,
+        do: System.put_env("IEXCAT_PASSWORD_HASH", previous),
+        else: System.delete_env("IEXCAT_PASSWORD_HASH")
+    end)
+
+    # Each test gets its own client IP so login throttling does not leak across tests.
+    ip = {10, 0, :rand.uniform(250), :rand.uniform(250)}
+    {:ok, conn: %{build_conn() | remote_ip: ip}}
+  end
+
+  test "protected page redirects to /login when signed out", %{conn: conn} do
+    conn = get(conn, ~p"/")
+    assert redirected_to(conn) == ~p"/login"
+  end
+
+  test "wrong password shows an error and stays on /login", %{conn: conn} do
+    conn = post(conn, ~p"/login", %{"password" => "wrong"})
+    assert html_response(conn, 200) =~ "That password didn&#39;t work."
+    assert get_session(conn, :auth_gen) == nil
+  end
+
+  test "sixth attempt within a minute is refused", %{conn: conn} do
+    for _ <- 1..5 do
+      assert html_response(post(conn, ~p"/login", %{"password" => "wrong"}), 200) =~
+               "That password didn&#39;t work."
+    end
+
+    conn = post(conn, ~p"/login", %{"password" => "correct horse"})
+    assert html_response(conn, 429) =~ "Too many tries. Wait a minute and try again."
+  end
+
+  test "correct password signs in and remember sets a 30-day cookie", %{conn: conn} do
+    conn = post(conn, ~p"/login", %{"password" => "correct horse", "remember" => "true"})
+    assert redirected_to(conn) == ~p"/"
+    assert get_session(conn, :auth_gen) == Auth.generation()
+
+    cookie = conn.resp_cookies["_iexcat_key"]
+    assert cookie.max_age == 30 * 24 * 60 * 60
+
+    conn = conn |> recycle() |> get(~p"/")
+    assert html_response(conn, 200)
+  end
+
+  test "rotate_generation signs out existing cookies", %{conn: conn} do
+    conn = post(conn, ~p"/login", %{"password" => "correct horse"})
+    assert redirected_to(conn) == ~p"/"
+    assert html_response(conn |> recycle() |> get(~p"/"), 200)
+
+    assert :ok = Auth.rotate_generation()
+
+    conn = conn |> recycle() |> get(~p"/")
+    assert redirected_to(conn) == ~p"/login"
+  end
+end

@@ -46,6 +46,29 @@ defmodule IexcatWeb.Endpoint do
 
   plug Plug.MethodOverride
   plug Plug.Head
+  # Registered before Plug.Session so its before_send runs after the cookie is written.
+  plug :remember_cookie
   plug Plug.Session, @session_options
   plug IexcatWeb.Router
+
+  @remember_max_age 30 * 24 * 60 * 60
+
+  # "Remember this device" turns the session cookie into a 30-day cookie.
+  defp remember_cookie(conn, _opts) do
+    Plug.Conn.register_before_send(conn, fn conn ->
+      key = @session_options[:key]
+
+      case {conn.resp_cookies[key], conn.private[:plug_session]} do
+        {%{} = cookie, %{"remember" => true}} when not is_map_key(cookie, :max_age) ->
+          %{
+            conn
+            | resp_cookies:
+                Map.put(conn.resp_cookies, key, Map.put(cookie, :max_age, @remember_max_age))
+          }
+
+        _ ->
+          conn
+      end
+    end)
+  end
 end

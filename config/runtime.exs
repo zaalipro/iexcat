@@ -33,6 +33,20 @@ data_dir =
 
 config :iexcat, :data_dir, data_dir
 
+# AES-256-GCM key for stored API keys: base64 of 32 bytes. Tests set a fixed key in test.exs.
+if config_env() != :test do
+  encoded =
+    System.get_env("IEXCAT_ENCRYPTION_KEY") ||
+      if config_env() == :prod,
+        do: raise("environment variable IEXCAT_ENCRYPTION_KEY is missing (base64 of 32 bytes)"),
+        else: "ZGV2LW9ubHktaWV4Y2F0LWVuY3J5cHRpb24ta2V5ISE="
+
+  case Base.decode64(encoded) do
+    {:ok, <<_::binary-32>> = key} -> config :iexcat, :encryption_key, key
+    _ -> raise "IEXCAT_ENCRYPTION_KEY must be base64 of exactly 32 bytes"
+  end
+end
+
 if config_env() == :dev do
   # Reload browser tabs when matching files change.
   config :iexcat, IexcatWeb.Endpoint,

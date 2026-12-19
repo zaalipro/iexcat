@@ -1,0 +1,37 @@
+<style>
+  .login { min-height: 100dvh; display: flex; flex-direction: column; justify-content: center;
+    max-width: 360px; margin: 0 auto; padding: 0 22px 40px; background: #0F0E0D; color: #EDE9E4;
+    font-family: Onest, system-ui, sans-serif; }
+  .login canvas { width: 120px; height: 120px; margin: 0 auto; }
+  .login h1 { text-align: center; font-size: 20px; font-weight: 600; margin-top: 8px; }
+  .login .host { text-align: center; color: #8E8983; margin-top: 2px; }
+  .login input[type=password] { display: block; width: 100%; background: #171615; border: 1px solid #2C2A27;
+    border-radius: 12px; padding: 11px 12px; margin-top: 18px; color: #EDE9E4; }
+  .login .chk { display: flex; align-items: center; gap: 8px; color: #8E8983; font-size: 12px; margin-top: 12px; }
+  .login .chk input { accent-color: #EC4E14; width: 16px; height: 16px; }
+  .login .error { color: #EC4E14; font-size: 13px; margin-top: 10px; }
+  .login button { display: block; width: 100%; border: 0; border-radius: 14px; padding: 12px;
+    background: #EC4E14; color: #fff; font-weight: 500; margin-top: 18px; cursor: pointer; }
+</style>
+<main class="login">
+  <canvas id="orb-login" data-orb="idle" aria-hidden="true"></canvas>
+  <h1>iexcat</h1>
+  <p class="host">{@host}</p>
+  <form action={~p"/login"} method="post">
+    <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
+    <input
+      type="password"
+      name="password"
+      placeholder="Password"
+      aria-label="Password"
+      autocomplete="current-password"
+      autofocus
+      required
+    />
+    <label class="chk">
+      <input type="checkbox" name="remember" value="true" /> Remember this device for 30 days
+    </label>
+    <p :if={@error} class="error" role="alert">{@error}</p>
+    <button type="submit">Sign in</button>
+  </form>
+</main>

@@ -11,6 +11,12 @@ config :iexcat, Iexcat.Repo,
   pool_size: 5,
   pool: Ecto.Adapters.SQL.Sandbox
 
+# Fixed AES-256-GCM key for encrypted secrets in tests.
+config :iexcat, :encryption_key, Base.decode64!("4htDXtHfeHwlRZSnjc8DaB01xXzX2V895QCj0Kn1p08=")
+
+# Fast Argon2 hashing in tests.
+config :argon2_elixir, t_cost: 1, m_cost: 8
+
 # We don't run a server during test. If one is required,
 # you can enable the server option below.
 config :iexcat, IexcatWeb.Endpoint,

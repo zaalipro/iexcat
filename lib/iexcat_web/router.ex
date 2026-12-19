@@ -18,8 +18,20 @@ defmodule IexcatWeb.Router do
     get "/healthz", HealthController, :show
   end
 
+  pipeline :require_auth do
+    plug IexcatWeb.Plugs.RequireAuth
+  end
+
   scope "/", IexcatWeb do
     pipe_through :browser
+
+    get "/login", AuthController, :new
+    post "/login", AuthController, :create
+    delete "/logout", AuthController, :delete
+  end
+
+  scope "/", IexcatWeb do
+    pipe_through [:browser, :require_auth]
 
     get "/", PageController, :home
   end
