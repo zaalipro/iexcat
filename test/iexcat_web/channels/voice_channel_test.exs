@@ -1,6 +1,9 @@
 defmodule IexcatWeb.VoiceChannelTest do
   use IexcatWeb.ChannelCase
 
+  import Phoenix.ConnTest, only: [build_conn: 0, get: 2]
+  import Phoenix.LiveViewTest, only: [live: 2, has_element?: 2, has_element?: 3]
+
   alias Iexcat.{Auth, Projects, Sessions, Settings}
   alias IexcatWeb.{UserSocket, VoiceChannel}
   alias Phoenix.Socket.Message
@@ -293,8 +296,11 @@ defmodule IexcatWeb.VoiceChannelTest do
     assert_reply ref, :ok
     flush_pushes()
 
+    # Leaving ends the reply and idles the session; the voice client then
+    # pushes start itself.
     {:ok, %{state: state}, channel} = join(socket, VoiceChannel, topic)
-    assert state in ["speaking", "listening"]
+    assert state in ["speaking", "listening", "idle"]
+    if state == "idle", do: push(channel, "start", %{})
 
     push(channel, "turn_start", %{})
     refute_push "audio", {:binary, <<^old_turn::32, _::binary>>}, 2_000
@@ -319,6 +325,31 @@ defmodule IexcatWeb.VoiceChannelTest do
     {:ok, %{state: "idle"}, _second} = join(socket, VoiceChannel, topic)
     assert_push "taken_over", %{}
     assert_receive {:DOWN, ^ref, :process, _, {:shutdown, :taken_over}}
+  end
+
+  # The talk screen follows the session process: a page that mounts while the
+  # session is live learns its state when the client attaches, and the
+  # session goes idle when its client goes away (mic denied, page closed).
+  test "the talk screen shows the live state after a remount and idle after the client leaves",
+       %{socket: socket, topic: topic, session: session} do
+    first = start_talking(socket, topic)
+    Process.unlink(first.channel_pid)
+
+    conn =
+      build_conn() |> Plug.Test.init_test_session(auth_gen: Auth.generation())
+
+    {:ok, view, _html} = live(conn, "/s/#{session.id}")
+    assert has_element?(view, "#orb[data-state=idle]")
+
+    # The reloaded page's voice client joins; the session is still listening.
+    {:ok, %{state: "listening"}, second} = join(socket, VoiceChannel, topic)
+    assert eventually_element(view, "#orb[data-state=listening]")
+    assert has_element?(view, "#state-line", "Listening")
+
+    Process.unlink(second.channel_pid)
+    ref = leave(second)
+    assert_reply ref, :ok
+    assert eventually_element(view, "#orb[data-state=idle]")
   end
 
   test "joining an unknown session is refused", %{socket: socket} do
@@ -383,6 +414,14 @@ defmodule IexcatWeb.VoiceChannelTest do
         flunk("session error: #{text}")
     after
       @reply_timeout -> flunk("no sentence finished")
+    end
+  end
+
+  defp eventually_element(view, selector, tries \\ 40) do
+    cond do
+      has_element?(view, selector) -> true
+      tries == 0 -> false
+      true -> Process.sleep(50) && eventually_element(view, selector, tries - 1)
     end
   end
 

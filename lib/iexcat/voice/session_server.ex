@@ -112,9 +112,11 @@ defmodule Iexcat.Voice.SessionServer do
     {:ok, schedule_idle(%__MODULE__{session_id: session_id, turn: System.os_time(:second)})}
   end
 
+  # Every attach also broadcasts the state: a page that just (re)mounted
+  # shows idle until it hears otherwise.
   @impl true
   def handle_call({:attach, pid}, _from, %{channel: pid} = s),
-    do: {:reply, %{state: s.state, turn: s.turn}, s}
+    do: {:reply, %{state: s.state, turn: s.turn}, broadcast_state(s)}
 
   def handle_call({:attach, pid}, _from, s) do
     if s.channel do
@@ -127,6 +129,7 @@ defmodule Iexcat.Voice.SessionServer do
       |> stop_reply()
       |> cancel_ears()
       |> schedule_idle()
+      |> broadcast_state()
 
     {:reply, %{state: s.state, turn: s.turn}, s}
   end
@@ -190,12 +193,14 @@ defmodule Iexcat.Voice.SessionServer do
     {:noreply, %{s | compaction: nil}}
   end
 
+  # Nobody is listening any more: the session is idle until a client starts
+  # it again (the voice client does so itself when it rejoins after a drop).
   def handle_info({:DOWN, ref, :process, _pid, _reason}, %{channel_ref: ref} = s) do
     s =
       %{s | channel: nil, channel_ref: nil, deferred: []}
       |> stop_reply()
       |> cancel_ears()
-      |> schedule_idle()
+      |> set_state(:idle)
 
     {:noreply, s}
   end
@@ -447,6 +452,11 @@ defmodule Iexcat.Voice.SessionServer do
     if elem(event, 0) in [:state, :caption, :toast],
       do: Phoenix.PubSub.broadcast(Iexcat.PubSub, "session:#{s.session_id}", event)
 
+    s
+  end
+
+  defp broadcast_state(s) do
+    Phoenix.PubSub.broadcast(Iexcat.PubSub, "session:#{s.session_id}", {:state, s.state})
     s
   end
 

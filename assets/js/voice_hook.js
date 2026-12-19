@@ -190,14 +190,17 @@ export const Voice = {
       this.leave()
       this.note("Opened on another device")
     })
-    // Runs again on every rejoin: take the server's state and turn.
+    // Runs again on every rejoin: take the server's state and turn. The
+    // server goes idle when the connection drops, so a client that was live
+    // starts it again.
     channel.join()
       .receive("ok", ({state, turn}) => {
+        const resume = start || this.state !== "idle"
         this.streaming = false
         this.pending = null
         this.player.stop(turn + 1)
         this.setState(state)
-        if (start && state === "idle") channel.push("start")
+        if (resume && state === "idle") channel.push("start")
         start = false
       })
       .receive("error", () => this.note("This session is gone. Pick another one."))
