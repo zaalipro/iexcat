@@ -258,7 +258,7 @@ defmodule Iexcat.Voice.SessionServer do
     turn = s.turn + 1
     session = Sessions.get_session!(s.session_id)
     project = Projects.get_project!(session.project_id)
-    settings = Mouth.with_key(s.settings)
+    settings = Mouth.with_keys(s.settings)
 
     request = %Request{
       system: Prompt.system(project, session),
@@ -567,7 +567,7 @@ defmodule Iexcat.Voice.SessionServer do
     %{
       format: brain["format"],
       base_url: brain["base_url"] || "",
-      api_key: Settings.get_secret("brain"),
+      api_keys: Settings.keys("brain"),
       model: brain["model"]
     }
   end

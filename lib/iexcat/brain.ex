@@ -14,13 +14,14 @@ defmodule Iexcat.Brain do
   """
 
   alias Iexcat.Brain.{Anthropic, OpenAIChat, OpenAIResponses, Request, SSE}
-  alias Iexcat.ProviderError
+  alias Iexcat.{Keys, ProviderError}
 
   @type config :: %{
-          format: String.t(),
-          base_url: String.t(),
-          api_key: String.t() | nil,
-          model: String.t()
+          required(:format) => String.t(),
+          required(:base_url) => String.t(),
+          required(:model) => String.t(),
+          optional(:api_key) => String.t() | nil,
+          optional(:api_keys) => [String.t()]
         }
   @type event :: {:text, String.t()} | {:tool_call, map()} | {:usage, map()}
   @type result :: %{
@@ -44,10 +45,50 @@ defmodule Iexcat.Brain do
     parameters: %{"type" => "object", "properties" => %{}}
   }
 
+  @doc """
+  Streams one reply. With `api_keys` in `config` instead of `api_key`, the
+  keys are tried in turn (see `Iexcat.Keys`) until one works, but only while
+  nothing has streamed: once text or a tool call reached `on_event`, an error
+  is returned as it is. No keys at all means no key (some local servers need
+  none).
+  """
   @spec stream(config(), Request.t(), (event() -> any())) ::
           {:ok, result()} | {:error, ProviderError.t()}
+  def stream(%{api_keys: keys} = config, %Request{} = request, on_event) do
+    config = Map.delete(config, :api_keys)
+
+    case keys do
+      [] -> stream(Map.put(config, :api_key, nil), request, on_event)
+      keys -> stream_rotating(config, keys, request, on_event)
+    end
+  end
+
   def stream(config, %Request{} = request, on_event) do
     with :ok <- check_base(config), do: do_stream(config, request, on_event)
+  end
+
+  defp stream_rotating(config, keys, request, on_event) do
+    streamed = {__MODULE__, :streamed, make_ref()}
+
+    on_event = fn {kind, _} = event ->
+      if kind in [:text, :tool_call], do: Process.put(streamed, true)
+      on_event.(event)
+    end
+
+    result =
+      Keys.with_rotation("brain", keys, fn key ->
+        case stream(Map.put(config, :api_key, key), request, on_event) do
+          {:error, _} = error -> if Process.get(streamed), do: {:streamed, error}, else: error
+          ok -> ok
+        end
+      end)
+
+    Process.delete(streamed)
+
+    case result do
+      {:streamed, error} -> error
+      result -> result
+    end
   end
 
   defp do_stream(config, request, on_event) do

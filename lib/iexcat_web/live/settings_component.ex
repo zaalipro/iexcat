@@ -7,16 +7,19 @@ defmodule IexcatWeb.SettingsComponent do
 
   Every change saves itself through `phx-change` and briefly shows "Saved".
   A saved key is validated straight away; only masked keys are rendered.
+  Each key can have up to five backup keys (`Iexcat.Keys` tries them in
+  turn), each with its own check line.
   Model and voice lists come from `Iexcat.Catalog` through `start_async`, so
   the panel opens at once and fills in. Voice previews play the voice's
   `preview_url` in the browser; nothing is synthesised.
   """
   use IexcatWeb, :live_component
 
-  alias Iexcat.{Auth, Brain, Catalog, ProviderError, Settings}
+  alias Iexcat.{Auth, Brain, Catalog, Keys, ProviderError, Settings}
   alias Iexcat.Providers.{ElevenLabs, Groq}
 
   @key_names ~w(groq elevenlabs brain)
+  @max_backups 5
   @custom "__custom__"
 
   @ears_providers [{"groq", "Groq"}, {"elevenlabs", "ElevenLabs"}]
@@ -104,6 +107,8 @@ defmodule IexcatWeb.SettingsComponent do
        masked: masked(),
        key_rev: 0,
        key_status: %{"groq" => nil, "elevenlabs" => nil},
+       backup_status: Map.new(@key_names, &{&1, []}),
+       backup_note: %{},
        groq_models: nil,
        el_models: nil,
        el_tier: nil,
@@ -137,6 +142,7 @@ defmodule IexcatWeb.SettingsComponent do
       {:ok,
        socket
        |> assign(loaded: true)
+       |> refresh_backups()
        |> check_key("groq")
        |> check_key("elevenlabs")
        |> load_brain_models()
@@ -164,8 +170,50 @@ defmodule IexcatWeb.SettingsComponent do
         |> update(:key_rev, &(&1 + 1))
         |> saved()
 
-      {:noreply,
-       if(name == "brain", do: load_brain_models(socket), else: check_key(socket, name))}
+      {:noreply, recheck(socket, name)}
+    end
+  end
+
+  def handle_event("add_backup", %{"provider" => name, "api_key" => value}, socket)
+      when name in @key_names do
+    value = String.trim(value)
+
+    case value != "" && Settings.add_backup_key(name, value) do
+      false ->
+        {:noreply, socket}
+
+      :ok ->
+        {:noreply,
+         socket
+         |> put_note(name, nil)
+         |> refresh_backups()
+         |> update(:key_rev, &(&1 + 1))
+         |> saved()
+         |> recheck(name)}
+
+      {:error, :duplicate} ->
+        {:noreply, put_note(socket, name, "That key is already saved.")}
+
+      {:error, :too_many} ->
+        {:noreply, put_note(socket, name, "You can keep up to #{@max_backups} backup keys.")}
+    end
+  end
+
+  def handle_event("remove_backup", %{"provider" => name, "index" => index}, socket)
+      when name in @key_names do
+    case Integer.parse(index) do
+      {i, ""} ->
+        :ok = Settings.delete_backup_key(name, i)
+
+        {:noreply,
+         socket
+         |> update(:backup_status, &Map.update!(&1, name, fn list -> List.delete_at(list, i) end))
+         |> put_note(name, nil)
+         |> refresh_backups()
+         |> saved()}
+
+      _ ->
+        {:noreply, socket}
     end
   end
 
@@ -276,41 +324,31 @@ defmodule IexcatWeb.SettingsComponent do
   ## Async results
 
   @impl true
-  def handle_async(:groq, {:ok, {:ok, models}}, socket) do
-    count = length(models.ears) + length(models.mouth) + length(models.chat)
+  def handle_async(:groq, {:ok, %{main: main, backups: backups}}, socket) do
+    models = Enum.find_value([main | backups], fn r -> match?({:ok, _}, r) && elem(r, 1) end)
 
     {:noreply,
      socket
-     |> put_status("groq", {:ok, "Works. #{count} models found."})
+     |> put_checks("groq", main, backups, &groq_line/1)
      |> assign(groq_models: models)}
   end
 
-  def handle_async(
-        :elevenlabs,
-        {:ok, {:ok, %{user: user, models: models, voices: voices}}},
-        socket
-      ) do
-    text =
-      "Works. #{String.capitalize(user.tier)} plan, #{delimit(user.chars_left)} characters left this month."
+  def handle_async(:elevenlabs, {:ok, %{main: main, backups: backups, lists: lists}}, socket) do
+    socket = put_checks(socket, "elevenlabs", main, backups, &elevenlabs_line/1)
 
     {:noreply,
-     socket
-     |> put_status("elevenlabs", {:ok, text})
-     |> assign(el_models: models, el_tier: user.tier, voices: voices, voices_error: nil)}
+     case lists do
+       {:ok, %{tier: tier, models: models, voices: voices}} ->
+         assign(socket, el_models: models, el_tier: tier, voices: voices, voices_error: nil)
+
+       {:error, e} ->
+         assign(socket, el_models: nil, voices: nil, voices_error: ProviderError.message(e))
+     end}
   end
 
-  def handle_async(name, {:ok, {:error, %ProviderError{} = e}}, socket)
-      when name in [:groq, :elevenlabs] do
-    socket = put_status(socket, to_string(name), {:error, ProviderError.message(e)})
+  def handle_async(:brain_models, {:ok, {result, backups}}, socket) do
+    socket = put_checks(socket, "brain", nil, backups, &groq_line/1)
 
-    {:noreply,
-     if(name == :groq,
-       do: assign(socket, groq_models: nil),
-       else: assign(socket, el_models: nil, voices: nil, voices_error: ProviderError.message(e))
-     )}
-  end
-
-  def handle_async(:brain_models, {:ok, result}, socket) do
     {:noreply,
      case result do
        {:ok, ids} ->
@@ -383,8 +421,7 @@ defmodule IexcatWeb.SettingsComponent do
 
     {:noreply,
      case name do
-       :groq -> put_status(socket, "groq", {:error, line})
-       :elevenlabs -> put_status(socket, "elevenlabs", {:error, line})
+       name when name in [:groq, :elevenlabs] -> check_failed(socket, to_string(name), line)
        :brain_test -> assign(socket, brain_test: {:err, line})
        :brain_models -> assign(socket, brain_models: nil, brain_models_error: line)
        _other -> assign(socket, voice_note: {:err, line})
@@ -393,43 +430,71 @@ defmodule IexcatWeb.SettingsComponent do
 
   ## Loading
 
+  # Checks the main key and every backup on its own, so each gets its own
+  # line; lists come from the first key that works.
   defp check_key(socket, name) do
-    if Settings.get_secret(name) do
-      fetch =
-        case name do
-          "groq" -> fn -> Catalog.groq_models() end
-          "elevenlabs" -> &elevenlabs_lists/0
-        end
-
-      socket
-      |> put_status(name, :checking)
-      |> start_async(String.to_existing_atom(name), fetch)
+    if Settings.keys(name) == [] do
+      socket |> put_status(name, nil) |> put_backup_status(name, [])
     else
-      put_status(socket, name, nil)
+      socket
+      |> put_status(name, if(Settings.get_secret(name), do: :checking))
+      |> put_backup_status(name, Enum.map(Settings.backup_keys(name), fn _ -> :checking end))
+      |> start_async(String.to_existing_atom(name), fn -> check_all(name) end)
     end
   end
 
-  defp elevenlabs_lists do
-    with {:ok, user} <- Catalog.elevenlabs_user(),
-         {:ok, models} <- Catalog.elevenlabs_models(),
-         {:ok, voices} <- Catalog.elevenlabs_voices() do
-      {:ok, %{user: user, models: models, voices: voices}}
+  defp check_all(name) do
+    check = if name == "groq", do: &Catalog.groq_models/1, else: &Catalog.elevenlabs_user/1
+    main = Settings.get_secret(name)
+    backups = Settings.backup_keys(name)
+    checks = %{main: main && check.(main), backups: Enum.map(backups, check)}
+
+    if name == "groq" do
+      checks
+    else
+      results = Enum.zip([main | backups], [checks.main | checks.backups])
+      Map.put(checks, :lists, elevenlabs_lists(results))
+    end
+  end
+
+  # Models and voices from the first key whose plan check worked.
+  defp elevenlabs_lists(results) do
+    case Enum.find(results, &match?({_key, {:ok, _}}, &1)) do
+      {key, {:ok, user}} ->
+        with {:ok, models} <- Catalog.elevenlabs_models(key),
+             {:ok, voices} <- Catalog.elevenlabs_voices(key) do
+          {:ok, %{tier: user.tier, models: models, voices: voices}}
+        end
+
+      nil ->
+        Enum.find_value(results, fn {_key, result} -> result end)
     end
   end
 
   defp load_brain_models(socket) do
+    backups = Settings.backup_keys("brain")
+
     if String.trim(Settings.get()["brain"]["base_url"] || "") == "" do
-      assign(socket, brain_models: nil, brain_models_error: nil, brain_suggested: nil)
+      socket
+      |> assign(brain_models: nil, brain_models_error: nil, brain_suggested: nil)
+      |> put_backup_status("brain", Enum.map(backups, fn _ -> nil end))
     else
-      start_async(socket, :brain_models, fn -> Catalog.brain_models() end)
+      socket
+      |> put_backup_status("brain", Enum.map(backups, fn _ -> :checking end))
+      |> start_async(:brain_models, fn ->
+        {Catalog.brain_models(), Enum.map(backups, &Catalog.brain_models/1)}
+      end)
     end
   end
+
+  defp recheck(socket, "brain"), do: load_brain_models(socket)
+  defp recheck(socket, name), do: check_key(socket, name)
 
   # Groq refuses Orpheus until the account accepts its terms; say so up front.
   defp check_groq_mouth(socket) do
     mouth = Settings.get()["mouth"]
 
-    if mouth["provider"] == "groq" and Settings.get_secret("groq") do
+    if mouth["provider"] == "groq" and Settings.keys("groq") != [] do
       model = mouth["groq_model"]
 
       socket
@@ -449,25 +514,25 @@ defmodule IexcatWeb.SettingsComponent do
       raw = socket.assigns.voice_query
 
       start_async(socket, :library, fn ->
-        case Settings.get_secret("elevenlabs") do
-          nil -> {raw, {:error, %ProviderError{provider: :elevenlabs, kind: :auth}}}
-          key -> {raw, ElevenLabs.search_library(key, query)}
-        end
+        {raw,
+         Keys.with_rotation("elevenlabs", Settings.keys("elevenlabs"), fn key ->
+           ElevenLabs.search_library(key, query)
+         end)}
       end)
     end
   end
 
+  # The voice is added to the account of the key that works, and the list is
+  # read back with that same key.
   defp add_library_voice(voice) do
-    with key when is_binary(key) <- Settings.get_secret("elevenlabs"),
-         {:ok, voice_id} <-
-           ElevenLabs.add_library_voice(key, voice.owner_id, voice.id, voice.name),
-         :ok <- Catalog.refresh(:elevenlabs_voices),
-         {:ok, voices} <- Catalog.elevenlabs_voices() do
-      {:ok, voice_id, voice.name, voices}
-    else
-      nil -> {:error, %ProviderError{provider: :elevenlabs, kind: :auth}}
-      error -> error
-    end
+    Keys.with_rotation("elevenlabs", Settings.keys("elevenlabs"), fn key ->
+      with {:ok, voice_id} <-
+             ElevenLabs.add_library_voice(key, voice.owner_id, voice.id, voice.name),
+           :ok <- Catalog.refresh(:elevenlabs_voices),
+           {:ok, voices} <- Catalog.elevenlabs_voices(key) do
+        {:ok, voice_id, voice.name, voices}
+      end
+    end)
   end
 
   ## Saving
@@ -622,13 +687,70 @@ defmodule IexcatWeb.SettingsComponent do
   defp put_status(socket, name, status),
     do: update(socket, :key_status, &Map.put(&1, name, status))
 
+  defp put_backup_status(socket, name, statuses),
+    do: update(socket, :backup_status, &Map.put(&1, name, statuses))
+
+  defp put_note(socket, name, note), do: update(socket, :backup_note, &Map.put(&1, name, note))
+
+  # Turns per-key check results into status lines; nil means no main key.
+  defp put_checks(socket, name, main, backups, line) do
+    status = fn
+      nil -> nil
+      {:error, %ProviderError{} = e} -> {:error, ProviderError.message(e)}
+      result -> {:ok, line.(result)}
+    end
+
+    socket = if name == "brain", do: socket, else: put_status(socket, name, status.(main))
+
+    socket
+    |> put_backup_status(name, Enum.map(backups, status))
+    |> refresh_backups()
+  end
+
+  defp check_failed(socket, name, line) do
+    socket
+    |> put_status(name, socket.assigns.key_status[name] && {:error, line})
+    |> update(
+      :backup_status,
+      &Map.update!(&1, name, fn list -> Enum.map(list, fn _ -> {:error, line} end) end)
+    )
+  end
+
+  defp groq_line({:ok, %{ears: ears, mouth: mouth, chat: chat}}),
+    do: "Works. #{length(ears) + length(mouth) + length(chat)} models found."
+
+  defp groq_line({:ok, ids}), do: "Works. #{length(ids)} models found."
+  defp groq_line({:ok, ids, _suggested}), do: "Works. #{length(ids)} models found."
+
+  defp elevenlabs_line({:ok, user}),
+    do:
+      "Works. #{String.capitalize(user.tier)} plan, #{delimit(user.chars_left)} characters left this month."
+
+  # Masked backups, and which backup (by index) is the key in use, when it
+  # isn't the main key.
+  defp refresh_backups(socket) do
+    assign(socket,
+      backups: Map.new(@key_names, &{&1, Settings.masked_backup_keys(&1)}),
+      in_use: Map.new(@key_names, &{&1, backup_in_use(&1)})
+    )
+  end
+
+  defp backup_in_use(name) do
+    offset = if Settings.get_secret(name), do: 1, else: 0
+
+    case Keys.in_use(name, Settings.keys(name)) do
+      i when is_integer(i) and i >= offset -> i - offset
+      _ -> nil
+    end
+  end
+
   defp brain_config do
     brain = Settings.get()["brain"]
 
     %{
       format: brain["format"],
       base_url: brain["base_url"],
-      api_key: Settings.get_secret("brain"),
+      api_keys: Settings.keys("brain"),
       model: brain["model"]
     }
   end
@@ -743,6 +865,9 @@ defmodule IexcatWeb.SettingsComponent do
   defp key_line({:ok, text}), do: {nil, text}
   defp key_line({:error, text}), do: {"err", text}
 
+  defp backup_line(nil), do: {"off", "Not checked yet."}
+  defp backup_line(status), do: key_line(status)
+
   defp test_line(nil), do: {"off", "Not tested yet"}
   defp test_line(:testing), do: {"off", "Testing…"}
   defp test_line({:ok, text}), do: {nil, text}
@@ -809,6 +934,64 @@ defmodule IexcatWeb.SettingsComponent do
     """
   end
 
+  attr :name, :string, required: true
+  attr :label, :string, required: true
+  attr :masked, :list, required: true
+  attr :statuses, :list, required: true
+  attr :in_use, :integer, default: nil
+  attr :note, :string, default: nil
+  attr :can_add, :boolean, required: true
+  attr :key_rev, :integer, required: true
+  attr :myself, :any, required: true
+
+  defp backups(assigns) do
+    assigns = assign(assigns, max: @max_backups)
+
+    ~H"""
+    <div class="backups" id={"#{@name}-backups"}>
+      <div :for={{masked, i} <- Enum.with_index(@masked)} class="bk" id={"#{@name}-backup-#{i}"}>
+        <div class="bk-row">
+          <span class="bk-key">{masked}</span>
+          <span :if={@in_use == i} class="in-use">In use</span>
+          <button
+            type="button"
+            class="link-btn"
+            phx-click="remove_backup"
+            phx-value-provider={@name}
+            phx-value-index={i}
+            phx-target={@myself}
+            aria-label={"Remove the #{@label} backup key ending in #{String.slice(masked, -4, 4)}"}
+          >
+            Remove
+          </button>
+        </div>
+        <.status id={"#{@name}-backup-#{i}-status"} line={backup_line(Enum.at(@statuses, i))} />
+      </div>
+      <form
+        :if={@can_add and length(@masked) < @max}
+        id={"#{@name}-backup-form"}
+        class="bk-add"
+        phx-submit="add_backup"
+        phx-target={@myself}
+      >
+        <input type="hidden" name="provider" value={@name} />
+        <input
+          id={"#{@name}-backup-input-#{@key_rev}"}
+          class="inp"
+          name="api_key"
+          placeholder="Add a backup key"
+          aria-label={"Add a backup #{@label} key"}
+          autocomplete="off"
+          spellcheck="false"
+        />
+      </form>
+      <p :if={@note} id={"#{@name}-backup-note"} class="status err" role="status">
+        <i></i>{@note}
+      </p>
+    </div>
+    """
+  end
+
   attr :options, :list, required: true
   attr :selected, :any, required: true
 
@@ -869,32 +1052,48 @@ defmodule IexcatWeb.SettingsComponent do
           <div class="st-h">
             <h3>Provider keys</h3>
           </div>
-          <p class="d">Ears and Mouth share these. The Brain has its own key below.</p>
-          <form
+          <p class="d">
+            Ears and Mouth share these. The Brain has its own key below. If a key is rejected or runs out, the next one is tried.
+          </p>
+          <div
             :for={{name, label} <- [{"groq", "Groq"}, {"elevenlabs", "ElevenLabs"}]}
-            id={"#{name}-key-form"}
             class="keyrow"
-            phx-submit="save_key"
-            phx-change="save_key"
-            phx-target={@myself}
           >
             <b>{label}</b>
             <div>
-              <input type="hidden" name="provider" value={name} />
-              <input
-                id={"#{name}-key-#{@key_rev}"}
-                class="inp"
-                name="api_key"
-                value={@masked[name]}
-                placeholder="Paste your key"
-                aria-label={"#{label} API key"}
-                autocomplete="off"
-                spellcheck="false"
-                phx-debounce="blur"
-              />
+              <form
+                id={"#{name}-key-form"}
+                phx-submit="save_key"
+                phx-change="save_key"
+                phx-target={@myself}
+              >
+                <input type="hidden" name="provider" value={name} />
+                <input
+                  id={"#{name}-key-#{@key_rev}"}
+                  class="inp"
+                  name="api_key"
+                  value={@masked[name]}
+                  placeholder="Paste your key"
+                  aria-label={"#{label} API key"}
+                  autocomplete="off"
+                  spellcheck="false"
+                  phx-debounce="blur"
+                />
+              </form>
               <.status id={"#{name}-key-status"} line={key_line(@key_status[name])} />
+              <.backups
+                name={name}
+                label={label}
+                masked={@backups[name]}
+                statuses={@backup_status[name]}
+                in_use={@in_use[name]}
+                note={@backup_note[name]}
+                can_add={@masked[name] != nil}
+                key_rev={@key_rev}
+                myself={@myself}
+              />
             </div>
-          </form>
+          </div>
         </div>
 
         <%!-- Ears --%>
@@ -1018,26 +1217,38 @@ defmodule IexcatWeb.SettingsComponent do
             </div>
           </form>
           <div class="two">
-            <form
-              class="f"
-              id="brain-key-form"
-              phx-submit="save_key"
-              phx-change="save_key"
-              phx-target={@myself}
-            >
+            <div class="f">
               <label for={"brain-key-#{@key_rev}"}>API key</label>
-              <input type="hidden" name="provider" value="brain" />
-              <input
-                class="inp"
-                id={"brain-key-#{@key_rev}"}
-                name="api_key"
-                value={@masked["brain"]}
-                placeholder="Not needed for some local servers"
-                autocomplete="off"
-                spellcheck="false"
-                phx-debounce="blur"
+              <form
+                id="brain-key-form"
+                phx-submit="save_key"
+                phx-change="save_key"
+                phx-target={@myself}
+              >
+                <input type="hidden" name="provider" value="brain" />
+                <input
+                  class="inp"
+                  id={"brain-key-#{@key_rev}"}
+                  name="api_key"
+                  value={@masked["brain"]}
+                  placeholder="Not needed for some local servers"
+                  autocomplete="off"
+                  spellcheck="false"
+                  phx-debounce="blur"
+                />
+              </form>
+              <.backups
+                name="brain"
+                label="Brain"
+                masked={@backups["brain"]}
+                statuses={@backup_status["brain"]}
+                in_use={@in_use["brain"]}
+                note={@backup_note["brain"]}
+                can_add={@masked["brain"] != nil}
+                key_rev={@key_rev}
+                myself={@myself}
               />
-            </form>
+            </div>
             <form class="f" id="brain-model-form" phx-change="save" phx-target={@myself}>
               <label for={if @brain_models, do: "brain-model", else: "brain-custom-model"}>
                 Model

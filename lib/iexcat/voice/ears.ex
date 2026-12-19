@@ -13,6 +13,10 @@ defmodule Iexcat.Voice.Ears do
   -50 dBFS (digital silence, a muted mic), returns `""` without a request:
   Whisper turns silence into "Thank you." and similar.
 
+  Each provider's keys are tried in turn (`Iexcat.Keys`): Groq per upload,
+  ElevenLabs when the socket opens, before it takes any audio. Audio sent
+  meanwhile waits in the relay's mailbox.
+
   A turn holds at most 60 s of audio; later audio is dropped and `full?/1`
   turns true, so a turn whose end never comes can't grow without bound.
 
@@ -20,7 +24,7 @@ defmodule Iexcat.Voice.Ears do
   its end.
   """
 
-  alias Iexcat.{ProviderError, Settings}
+  alias Iexcat.{Keys, ProviderError, Settings}
   alias Iexcat.Audio.Wav
   alias Iexcat.Providers.{ElevenLabsSTT, Groq}
 
@@ -31,6 +35,7 @@ defmodule Iexcat.Voice.Ears do
   @max_bytes @rate * 2 * 60
   @commit_timeout 10_000
   @default_stt_model "scribe_v2_realtime"
+  @connect_timeout 10_000
   # Peak sample level (of 32767) at or below which a turn counts as silent.
   @silence_peak 100
 
@@ -38,8 +43,11 @@ defmodule Iexcat.Voice.Ears do
 
   @spec begin(map(), pid()) :: ears_state()
   def begin(%{"ears" => %{"provider" => "elevenlabs"} = ears}, notify) do
-    case Settings.get_secret("elevenlabs") do
-      key when is_binary(key) and key != "" ->
+    case Settings.keys("elevenlabs") do
+      [] ->
+        %{provider: :elevenlabs, error: no_key(:elevenlabs)}
+
+      keys ->
         model =
           if String.starts_with?(ears["model"] || "", "scribe"),
             do: ears["model"],
@@ -47,11 +55,8 @@ defmodule Iexcat.Voice.Ears do
 
         opts = %{model: model, language: ears["language"]}
         owner = self()
-        relay = spawn(fn -> relay_init(owner, key, opts, notify) end)
+        relay = spawn(fn -> relay_init(owner, keys, opts, notify) end)
         %{provider: :elevenlabs, relay: relay, bytes: 0, loud: false}
-
-      _ ->
-        %{provider: :elevenlabs, error: no_key(:elevenlabs)}
     end
   end
 
@@ -97,13 +102,11 @@ defmodule Iexcat.Voice.Ears do
         {:ok, ""}
 
       pcm ->
-        case Settings.get_secret("groq") do
-          key when is_binary(key) and key != "" ->
-            Groq.transcribe(key, Wav.encode(pcm, @rate), state.model, state.language)
+        wav = Wav.encode(pcm, @rate)
 
-          _ ->
-            {:error, no_key(:groq)}
-        end
+        Keys.with_rotation("groq", Settings.keys("groq"), fn key ->
+          Groq.transcribe(key, wav, state.model, state.language)
+        end)
     end
   end
 
@@ -149,11 +152,48 @@ defmodule Iexcat.Voice.Ears do
   # The relay monitors its owner (so the owner never sees exit signals) and
   # traps exits from the socket process it links, recording an unexpected end
   # as an error. It stops after finish, cancel or the owner's exit.
-  defp relay_init(owner, key, opts, notify) do
+  defp relay_init(owner, keys, opts, notify) do
     Process.flag(:trap_exit, true)
     Process.monitor(owner)
+
+    case Keys.with_rotation("elevenlabs", keys, &open_stt(&1, opts)) do
+      {:ok, stt} -> relay(%{owner: owner, stt: stt, notify: notify, error: nil})
+      {:error, error} -> relay(%{owner: owner, stt: nil, notify: notify, error: error})
+    end
+  end
+
+  # Waits for the socket's session to start (or fail) before any audio is
+  # sent; audio, finish and cancel stay in the mailbox until then.
+  defp open_stt(key, opts) do
     {:ok, stt} = ElevenLabsSTT.start_link(key, opts, self())
-    relay(%{owner: owner, stt: stt, notify: notify, error: nil})
+
+    receive do
+      {:stt_ready, ^stt} ->
+        {:ok, stt}
+
+      {:stt_error, error} ->
+        await_exit(stt)
+        {:error, error}
+
+      {:EXIT, ^stt, _reason} ->
+        {:error, stt_ended()}
+    after
+      @connect_timeout ->
+        ElevenLabsSTT.close(stt)
+        await_exit(stt)
+
+        {:error,
+         %ProviderError{provider: :elevenlabs, kind: :network, detail: "no session within 10 s"}}
+    end
+  end
+
+  # A failed socket stops by itself; its exit must not reach the next one's relay.
+  defp await_exit(stt) do
+    receive do
+      {:EXIT, ^stt, _reason} -> :ok
+    after
+      1_000 -> :ok
+    end
   end
 
   defp relay(state) do

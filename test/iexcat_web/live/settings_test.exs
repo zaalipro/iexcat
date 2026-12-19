@@ -4,7 +4,7 @@ defmodule IexcatWeb.SettingsTest do
   import Phoenix.LiveViewTest
   import Iexcat.Live, only: [retrying: 1]
 
-  alias Iexcat.{Auth, Settings}
+  alias Iexcat.{Auth, Catalog, Keys, Settings}
   alias Iexcat.Providers.ElevenLabs
 
   # Rate-limit retries below can wait up to a minute per call.
@@ -64,6 +64,51 @@ defmodule IexcatWeb.SettingsTest do
     view |> form("#groq-key-form", %{api_key: "gsk_invalid"}) |> render_submit()
 
     assert render_async(view, 30_000) =~ "Groq rejected the key. Update it in Settings."
+  end
+
+  @tag :groq
+  test "backup keys show masked with their own check line and can be removed", %{conn: conn} do
+    :ets.delete(Keys, "groq")
+    :ok = Settings.put_secret("groq", "gsk_invalid_main_key")
+    key = System.get_env("GROQ_API_KEY")
+
+    {:ok, view, _html} = live(conn, ~p"/settings")
+    assert render(view) =~ "If a key is rejected or runs out, the next one is tried."
+
+    html =
+      groq_ui(view, fn ->
+        view |> form("#groq-backup-form", %{api_key: key}) |> render_submit()
+      end)
+
+    assert has_element?(view, "#groq-key-status", "Groq rejected the key.")
+    assert has_element?(view, "#groq-backup-0 .bk-key", "gsk_••••" <> String.slice(key, -4, 4))
+    assert html =~ ~r/id="groq-backup-0-status"[^>]*>\s*<i><\/i>Works\. \d+ models found\./
+
+    view |> form("#groq-backup-form", %{api_key: "gsk_invalid_backup_test"}) |> render_submit()
+    render_async(view, 30_000)
+
+    assert has_element?(
+             view,
+             "#groq-backup-1-status",
+             "Groq rejected the key. Update it in Settings."
+           )
+
+    view |> form("#groq-backup-form", %{api_key: key}) |> render_submit()
+    assert has_element?(view, "#groq-backup-note", "That key is already saved.")
+
+    # A rotating call settles on the working backup (its list is cached, the
+    # rejected main key is tried first); the next refresh marks it in use.
+    refute has_element?(view, ".in-use")
+    assert {:ok, _} = Catalog.groq_models()
+
+    view |> element("#groq-backup-1 button", "Remove") |> render_click()
+    refute has_element?(view, "#groq-backup-1")
+    assert has_element?(view, "#groq-backup-0 .in-use", "In use")
+    assert Settings.masked_backup_keys("groq") == ["gsk_••••" <> String.slice(key, -4, 4)]
+
+    # Booleans only, so a failure never prints the key.
+    shown? = String.contains?(render(view), key)
+    refute shown?
   end
 
   @tag :elevenlabs

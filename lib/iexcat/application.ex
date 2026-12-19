@@ -20,6 +20,8 @@ defmodule Iexcat.Application do
       # One process per live voice session, registered by session id.
       {Registry, keys: :unique, name: Iexcat.Voice.Registry},
       Iexcat.Voice.SessionSupervisor,
+      # Which of each provider's keys last worked.
+      Iexcat.Keys,
       Iexcat.Catalog,
       # Start to serve requests, typically the last entry
       IexcatWeb.Endpoint
