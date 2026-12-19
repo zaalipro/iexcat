@@ -1,0 +1,293 @@
+defmodule IexcatWeb.AppLive do
+  @moduledoc """
+  The app shell. One LiveView renders both layouts from the same assigns and
+  CSS picks one: the workspace at 1024 px and wider (rail | orb | Notes,
+  Memory and Transcript pane) and talk first below that (top bar, bottom
+  sheets and the pill).
+
+  It follows `"project:<id>"` to refresh notes and memory when the files
+  change, and `"session:<id>"` for the orb state, captions and toasts sent by
+  the live session process. The voice client is attached in the browser with
+  `data-token` (a `"voice"` `Phoenix.Token`) and `data-session-id` on `#talk`.
+  """
+  use IexcatWeb, :live_view
+
+  import IexcatWeb.WorkspaceComponents
+
+  alias Iexcat.{Auth, Projects, Sessions, Settings}
+
+  @tabs %{"notes" => :notes, "memory" => :memory, "transcript" => :transcript}
+  @orb_states [:idle, :listening, :thinking, :speaking]
+  @toast_ms 2_600
+
+  @impl true
+  def mount(_params, _session, socket) do
+    {:ok,
+     assign(socket,
+       projects: [],
+       project: nil,
+       sessions: [],
+       session: nil,
+       notes: "",
+       memory: "",
+       transcript: [],
+       pane_open: true,
+       pane_tab: :notes,
+       orb_state: :idle,
+       caption: nil,
+       toast: nil,
+       voice_token: Phoenix.Token.sign(IexcatWeb.Endpoint, "voice", %{gen: Auth.generation()}),
+       has_keys: false,
+       adding_project: false,
+       project_form: project_form(),
+       topics: [],
+       seen: %{},
+       files_rev: 0
+     )}
+  end
+
+  @impl true
+  def handle_params(%{"session_id" => id}, _uri, socket) do
+    {:noreply, socket |> refresh_shell() |> open_session(Sessions.get_session!(id))}
+  end
+
+  def handle_params(_params, _uri, %{assigns: %{live_action: :index}} = socket) do
+    case Sessions.latest_session() do
+      nil -> {:noreply, socket |> refresh_shell() |> close_session()}
+      latest -> {:noreply, push_navigate(socket, to: ~p"/s/#{latest.id}", replace: true)}
+    end
+  end
+
+  def handle_params(_params, _uri, %{assigns: %{live_action: :settings}} = socket) do
+    socket = refresh_shell(socket)
+
+    socket =
+      case {socket.assigns.session, Sessions.latest_session()} do
+        {nil, nil} -> close_session(socket)
+        {nil, latest} -> open_session(socket, latest)
+        {_current, _} -> socket
+      end
+
+    {:noreply, assign(socket, page_title: "Settings")}
+  end
+
+  @impl true
+  def handle_event("show_new_project", _params, socket) do
+    {:noreply,
+     assign(socket, adding_project: !socket.assigns.adding_project, project_form: project_form())}
+  end
+
+  def handle_event("new_project", %{"project" => %{"name" => name}}, socket) do
+    with {:ok, project} <- Projects.create_project(name),
+         {:ok, session} <- Sessions.create_session(project.id) do
+      {:noreply,
+       socket
+       |> assign(adding_project: false, project_form: project_form(), pane_tab: :notes)
+       |> push_patch(to: ~p"/s/#{session.id}")}
+    else
+      {:error, _changeset} ->
+        {:noreply, assign(socket, project_form: project_form(name, "Give the project a name."))}
+    end
+  end
+
+  def handle_event("new_session", _params, %{assigns: %{project: %{} = project}} = socket) do
+    {:ok, session} = Sessions.create_session(project.id)
+    {:noreply, socket |> assign(pane_tab: :notes) |> push_patch(to: ~p"/s/#{session.id}")}
+  end
+
+  def handle_event("select_session", %{"id" => id}, socket) do
+    # As in the mockup, switching to another session shows its transcript.
+    {:noreply, socket |> assign(pane_tab: :transcript) |> push_patch(to: ~p"/s/#{id}")}
+  end
+
+  def handle_event("select_project", %{"id" => id}, socket) do
+    project = Projects.get_project!(id)
+
+    session =
+      case Sessions.list_sessions(project.id) do
+        [latest | _] ->
+          latest
+
+        [] ->
+          {:ok, session} = Sessions.create_session(project.id)
+          session
+      end
+
+    {:noreply, push_patch(socket, to: ~p"/s/#{session.id}")}
+  end
+
+  def handle_event("rename_session", params, %{assigns: %{session: %{} = session}} = socket) do
+    title = String.trim(params["title"] || params["value"] || "")
+
+    with true <- title != session.title,
+         {:ok, session} <- Sessions.rename_session(session, title) do
+      {:noreply,
+       assign(socket,
+         session: session,
+         sessions: Sessions.list_sessions(session.project_id),
+         page_title: session.title
+       )}
+    else
+      _unchanged_or_invalid -> {:noreply, socket}
+    end
+  end
+
+  # A focused textarea isn't patched, so remember what the user saw when they
+  # focused it. Blurring without typing then can't overwrite a change the
+  # assistant made in the meantime.
+  def handle_event("focus_" <> kind, %{"value" => seen}, socket) when kind in ~w(notes memory) do
+    {:noreply, update(socket, :seen, &Map.put(&1, kind, seen))}
+  end
+
+  def handle_event("save_notes", %{"value" => notes}, %{assigns: %{project: %{} = p}} = socket) do
+    {:noreply, save_file(socket, "notes", notes, &Projects.write_notes(p, &1))}
+  end
+
+  def handle_event("save_memory", %{"value" => memory}, %{assigns: %{project: %{} = p}} = socket) do
+    {:noreply, save_file(socket, "memory", memory, &Projects.write_memory(p, &1))}
+  end
+
+  def handle_event("toggle_pane", _params, socket) do
+    {:noreply, update(socket, :pane_open, &(!&1))}
+  end
+
+  def handle_event("tab", %{"tab" => tab}, socket) when is_map_key(@tabs, tab) do
+    {:noreply, assign(socket, pane_tab: Map.fetch!(@tabs, tab), pane_open: true)}
+  end
+
+  @impl true
+  def handle_info(
+        {:project_files_changed, id, kind},
+        %{assigns: %{project: %{id: id} = p}} = socket
+      ) do
+    case kind do
+      :notes -> {:noreply, assign(socket, notes: Projects.read_notes(p))}
+      :memory -> {:noreply, assign(socket, memory: Projects.read_memory(p))}
+    end
+  end
+
+  def handle_info({:state, state}, socket) when state in @orb_states do
+    socket = socket |> assign(orb_state: state) |> refresh_session()
+    {:noreply, if(state == :idle, do: assign(socket, caption: nil), else: socket)}
+  end
+
+  def handle_info({:caption, role, text, _final?}, socket) do
+    {:noreply, assign(socket, caption: %{role: role, text: text})}
+  end
+
+  def handle_info({:toast, text}, socket) do
+    ref = make_ref()
+    Process.send_after(self(), {:clear_toast, ref}, @toast_ms)
+    {:noreply, socket |> assign(toast: %{text: text, ref: ref, on: true}) |> refresh_session()}
+  end
+
+  def handle_info({:clear_toast, ref}, %{assigns: %{toast: %{ref: ref} = toast}} = socket) do
+    {:noreply, assign(socket, toast: %{toast | on: false})}
+  end
+
+  # Late messages from a project or session we just switched away from.
+  def handle_info(_message, socket), do: {:noreply, socket}
+
+  defp save_file(socket, kind, value, write) do
+    seen = socket.assigns.seen[kind]
+    socket = update(socket, :seen, &Map.delete(&1, kind))
+    key = String.to_existing_atom(kind)
+
+    cond do
+      value == socket.assigns[key] ->
+        socket
+
+      # The assistant changed the file while it was focused: show its version.
+      value == seen ->
+        update(socket, :files_rev, &(&1 + 1))
+
+      true ->
+        :ok = write.(value)
+        assign(socket, key, value)
+    end
+  end
+
+  ## Loading
+
+  defp refresh_shell(socket) do
+    assign(socket,
+      projects: Projects.list_projects(),
+      has_keys: Settings.get_secret("groq") != nil or Settings.get_secret("elevenlabs") != nil
+    )
+  end
+
+  defp open_session(socket, session) do
+    project = Projects.get_project!(session.project_id)
+    switched? = socket.assigns.session == nil or socket.assigns.session.id != session.id
+
+    socket
+    |> subscribe(["project:#{project.id}", "session:#{session.id}"])
+    |> assign(
+      project: project,
+      session: session,
+      sessions: Sessions.list_sessions(project.id),
+      notes: Projects.read_notes(project),
+      memory: Projects.read_memory(project),
+      transcript: Sessions.transcript(session.id),
+      page_title: session.title
+    )
+    |> then(fn s ->
+      if switched?, do: assign(s, orb_state: :idle, caption: nil, toast: nil), else: s
+    end)
+  end
+
+  defp close_session(socket) do
+    socket
+    |> subscribe([])
+    |> assign(
+      project: nil,
+      session: nil,
+      sessions: [],
+      notes: "",
+      memory: "",
+      transcript: [],
+      orb_state: :idle,
+      caption: nil,
+      page_title: nil
+    )
+  end
+
+  # The session title (set from the first thing said), its place in the rail
+  # and the transcript change as turns are saved.
+  defp refresh_session(%{assigns: %{session: %{id: id}}} = socket) do
+    session = Sessions.get_session!(id)
+
+    assign(socket,
+      session: session,
+      sessions: Sessions.list_sessions(session.project_id),
+      transcript: Sessions.transcript(id),
+      page_title: session.title
+    )
+  end
+
+  defp refresh_session(socket), do: socket
+
+  defp subscribe(socket, topics) do
+    current = socket.assigns.topics
+
+    if connected?(socket) and topics != current do
+      Enum.each(current -- topics, &Phoenix.PubSub.unsubscribe(Iexcat.PubSub, &1))
+      Enum.each(topics -- current, &Phoenix.PubSub.subscribe(Iexcat.PubSub, &1))
+      assign(socket, topics: topics)
+    else
+      socket
+    end
+  end
+
+  defp project_form(name \\ "", error \\ nil) do
+    errors = if error, do: [name: {error, []}], else: []
+    to_form(%{"name" => name}, as: :project, errors: errors)
+  end
+
+  ## Template helpers
+
+  defp state_label(:listening), do: "Listening"
+  defp state_label(:thinking), do: "Thinking"
+  defp state_label(:speaking), do: "Speaking"
+  defp state_label(:idle), do: "Tap to talk"
+end
