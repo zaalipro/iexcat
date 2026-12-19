@@ -84,6 +84,24 @@ defmodule IexcatWeb.AppLiveTest do
     assert Projects.read_notes(project) == new
   end
 
+  test "blurring notes without typing keeps the assistant's edit made while focused", %{
+    conn: conn
+  } do
+    {project, session} = project_with_session("TikTok recommendation")
+    {:ok, view, _html} = live(conn, ~p"/s/#{session.id}")
+    seen = Projects.read_notes(project)
+
+    view |> element("#notes") |> render_focus(%{"value" => seen})
+    :ok = Projects.write_notes(project, seen <> "\nPost at 7pm.\n")
+    view |> element("#notes") |> render_blur(%{"value" => seen})
+
+    assert Projects.read_notes(project) == seen <> "\nPost at 7pm.\n"
+
+    view |> element("#notes") |> render_focus(%{"value" => seen <> "\nPost at 7pm.\n"})
+    view |> element("#notes") |> render_blur(%{"value" => "Mine now.\n"})
+    assert Projects.read_notes(project) == "Mine now.\n"
+  end
+
   test "assistant memory change refreshes the Memory tab", %{conn: conn} do
     {project, session} = project_with_session("TikTok recommendation")
     {:ok, view, _html} = live(conn, ~p"/s/#{session.id}")

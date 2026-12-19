@@ -194,6 +194,7 @@ defmodule IexcatWeb.WorkspaceComponents do
   attr :memory, :string, required: true
   attr :transcript, :list, required: true
   attr :session, :any, required: true
+  attr :files_rev, :integer, default: 0
 
   def side_pane(assigns) do
     ~H"""
@@ -225,11 +226,25 @@ defmodule IexcatWeb.WorkspaceComponents do
       </div>
       <div class="pane" id="p-notes" hidden={@tab != :notes}>
         <div class="path">AGENTS.md, saves when you click away</div>
-        <textarea id="notes" phx-blur="save_notes" aria-label="Project notes" spellcheck="false">{Phoenix.HTML.Form.normalize_value("textarea", @notes)}</textarea>
+        <textarea
+          id="notes"
+          phx-focus="focus_notes"
+          phx-blur="save_notes"
+          data-rev={@files_rev}
+          aria-label="Project notes"
+          spellcheck="false"
+        >{Phoenix.HTML.Form.normalize_value("textarea", @notes)}</textarea>
       </div>
       <div class="pane" id="p-memory" hidden={@tab != :memory}>
         <div class="path">MEMORY.md, written by the assistant. You can edit it too.</div>
-        <textarea id="memory" phx-blur="save_memory" aria-label="Project memory" spellcheck="false">{Phoenix.HTML.Form.normalize_value("textarea", @memory)}</textarea>
+        <textarea
+          id="memory"
+          phx-focus="focus_memory"
+          phx-blur="save_memory"
+          data-rev={@files_rev}
+          aria-label="Project memory"
+          spellcheck="false"
+        >{Phoenix.HTML.Form.normalize_value("textarea", @memory)}</textarea>
       </div>
       <div class="pane" id="p-transcript" hidden={@tab != :transcript}>
         <div id="transcript">

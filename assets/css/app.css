@@ -137,6 +137,8 @@ button { cursor: pointer }
 
 /* ---------- right pane ---------- */
 .side { border-left: 1px solid var(--line); background: var(--surface); display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden }
+/* keep a collapsed pane or a closed sheet out of the tab order */
+.app.closed .side { visibility: hidden; transition: visibility 0s .45s }
 .tabs { display: flex; gap: 2px; padding: 16px 16px 0; border-bottom: 1px solid var(--line) }
 .tabs button { background: none; border: 0; color: var(--muted); padding: 9px 12px; cursor: pointer; font-size: 14px; white-space: nowrap }
 .tabs button[aria-pressed="true"] { color: var(--text); box-shadow: inset 0 -2px 0 var(--ember) }
@@ -194,8 +196,8 @@ button { cursor: pointer }
   /* sheets */
   .scrim { display: block; position: fixed; inset: 0; background: rgba(0, 0, 0, .5); opacity: 0; pointer-events: none; transition: opacity .3s; z-index: 4 }
   .app.proj-open .scrim { opacity: 1; pointer-events: auto }
-  .proj-sheet { display: flex; flex-direction: column; position: fixed; left: 0; right: 0; bottom: 0; top: 120px; background: var(--surface); border-radius: 28px 28px 0 0; border-top: 1px solid var(--line); transform: translateY(103%); transition: transform .45s var(--ease); z-index: 5 }
-  .app.proj-open .proj-sheet { transform: none }
+  .proj-sheet { display: flex; flex-direction: column; position: fixed; left: 0; right: 0; bottom: 0; top: 120px; background: var(--surface); border-radius: 28px 28px 0 0; border-top: 1px solid var(--line); transform: translateY(103%); visibility: hidden; transition: transform .45s var(--ease), visibility 0s .45s; z-index: 5 }
+  .app.proj-open .proj-sheet { transform: none; visibility: visible; transition: transform .45s var(--ease) }
   .grab { width: 38px; height: 5px; border-radius: 3px; background: var(--line-hi); margin: 10px auto 6px; flex: none }
   .sheet-body { flex: 1; overflow: auto; padding: 8px 22px 20px }
   .sheet-form { padding: 6px 0 14px; border-bottom: 1px solid var(--line) }
@@ -212,8 +214,8 @@ button { cursor: pointer }
   .sheet-foot button { flex: 1; padding: 12px; border-radius: 14px; border: 1px solid var(--line); background: var(--raise); cursor: pointer; font-size: 14px }
 
   /* the notes, memory and transcript pane becomes a full-screen sheet */
-  .side { position: fixed; inset: 0; z-index: 5; background: var(--ink); border-left: 0; transform: translateY(103%); transition: transform .45s var(--ease) }
-  .app.side-open .side { transform: none }
+  .side, .app.closed .side { position: fixed; inset: 0; z-index: 5; background: var(--ink); border-left: 0; transform: translateY(103%); visibility: hidden; transition: transform .45s var(--ease), visibility 0s .45s }
+  .app.side-open .side { transform: none; visibility: visible; transition: transform .45s var(--ease) }
   .sheet-top { display: flex; justify-content: space-between; align-items: center; padding: calc(28px + env(safe-area-inset-top)) 22px 6px }
   .sheet-top b { font-weight: 600; font-size: 17px }
   .sheet-top span { width: 44px }
@@ -226,8 +228,8 @@ button { cursor: pointer }
   .side .pane textarea { font-size: 15px; min-height: 0 }
 
   /* the conversation shrinks into a pill while a sheet is open */
-  .pill { display: flex; position: fixed; left: 50%; bottom: calc(26px + env(safe-area-inset-bottom)); transform: translate(-50%, 170%); align-items: center; gap: 12px; padding: 7px 22px 7px 7px; border-radius: 999px; background: #1C1A18; border: 1px solid var(--line-hi); box-shadow: 0 16px 40px rgba(0, 0, 0, .55); z-index: 6; transition: transform .5s var(--ease); cursor: pointer; font-weight: 500; font-size: 14px; white-space: nowrap }
-  .app.side-open.live .pill { transform: translate(-50%, 0) }
+  .pill { display: flex; position: fixed; left: 50%; bottom: calc(26px + env(safe-area-inset-bottom)); transform: translate(-50%, 170%); align-items: center; gap: 12px; padding: 7px 22px 7px 7px; border-radius: 999px; background: #1C1A18; border: 1px solid var(--line-hi); box-shadow: 0 16px 40px rgba(0, 0, 0, .55); z-index: 6; visibility: hidden; transition: transform .5s var(--ease), visibility 0s .5s; cursor: pointer; font-weight: 500; font-size: 14px; white-space: nowrap }
+  .app.side-open.live .pill { transform: translate(-50%, 0); visibility: visible; transition: transform .5s var(--ease) }
   .pill canvas { width: 42px; height: 42px; display: block }
 
   .settings-panel { width: 100%; border-left: 0; padding: 8px 22px 28px }

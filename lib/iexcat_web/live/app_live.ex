@@ -40,7 +40,9 @@ defmodule IexcatWeb.AppLive do
        has_keys: false,
        adding_project: false,
        project_form: project_form(),
-       topics: []
+       topics: [],
+       seen: %{},
+       files_rev: 0
      )}
   end
 
@@ -130,14 +132,19 @@ defmodule IexcatWeb.AppLive do
     end
   end
 
+  # A focused textarea isn't patched, so remember what the user saw when they
+  # focused it. Blurring without typing then can't overwrite a change the
+  # assistant made in the meantime.
+  def handle_event("focus_" <> kind, %{"value" => seen}, socket) when kind in ~w(notes memory) do
+    {:noreply, update(socket, :seen, &Map.put(&1, kind, seen))}
+  end
+
   def handle_event("save_notes", %{"value" => notes}, %{assigns: %{project: %{} = p}} = socket) do
-    if notes != socket.assigns.notes, do: :ok = Projects.write_notes(p, notes)
-    {:noreply, assign(socket, notes: notes)}
+    {:noreply, save_file(socket, "notes", notes, &Projects.write_notes(p, &1))}
   end
 
   def handle_event("save_memory", %{"value" => memory}, %{assigns: %{project: %{} = p}} = socket) do
-    if memory != socket.assigns.memory, do: :ok = Projects.write_memory(p, memory)
-    {:noreply, assign(socket, memory: memory)}
+    {:noreply, save_file(socket, "memory", memory, &Projects.write_memory(p, &1))}
   end
 
   def handle_event("toggle_pane", _params, socket) do
@@ -180,6 +187,25 @@ defmodule IexcatWeb.AppLive do
 
   # Late messages from a project or session we just switched away from.
   def handle_info(_message, socket), do: {:noreply, socket}
+
+  defp save_file(socket, kind, value, write) do
+    seen = socket.assigns.seen[kind]
+    socket = update(socket, :seen, &Map.delete(&1, kind))
+    key = String.to_existing_atom(kind)
+
+    cond do
+      value == socket.assigns[key] ->
+        socket
+
+      # The assistant changed the file while it was focused: show its version.
+      value == seen ->
+        update(socket, :files_rev, &(&1 + 1))
+
+      true ->
+        :ok = write.(value)
+        assign(socket, key, value)
+    end
+  end
 
   ## Loading
 
