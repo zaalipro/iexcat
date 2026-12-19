@@ -20,7 +20,8 @@ defmodule Iexcat.Providers.ElevenLabsSTT do
   `scribe_v2_realtime`. A commit after silence only answers
   `committed_transcript` with `""`, so empty turns need no special case.
 
-  It sends `notify` `{:stt_partial, text}`, `{:stt_committed, text}` and
+  It sends `notify` `{:stt_ready, pid}` once the session has started, then
+  `{:stt_partial, text}`, `{:stt_committed, text}` and
   `{:stt_error, %Iexcat.ProviderError{}}`. The process stops (normally)
   after a connection failure, when the server closes the socket, or on
   `close/1`.
@@ -230,6 +231,11 @@ defmodule Iexcat.Providers.ElevenLabsSTT do
   end
 
   defp handle_frame(_frame, state), do: {:noreply, state}
+
+  defp handle_event(%{"message_type" => "session_started"}, state) do
+    send(state.notify, {:stt_ready, self()})
+    {:noreply, state}
+  end
 
   defp handle_event(%{"message_type" => "partial_transcript", "text" => text}, state) do
     send(state.notify, {:stt_partial, text})

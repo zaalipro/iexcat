@@ -18,6 +18,7 @@ defmodule Iexcat.Settings do
 
   @topic "settings"
   @secret_names ~w(groq elevenlabs brain)
+  @max_backups 5
 
   @defaults %{
     "ears" => %{"provider" => "groq", "model" => "whisper-large-v3-turbo", "language" => nil},
@@ -83,18 +84,75 @@ defmodule Iexcat.Settings do
   @spec masked_secret(String.t()) :: String.t() | nil
   def masked_secret(name) do
     case get_secret(name) do
-      nil ->
-        nil
-
-      secret ->
-        prefix =
-          case Regex.run(~r/\A[A-Za-z]{1,8}_/, secret) do
-            [head] -> head
-            nil -> ""
-          end
-
-        prefix <> "••••" <> String.slice(secret, -4, 4)
+      nil -> nil
+      secret -> mask(secret)
     end
+  end
+
+  @doc """
+  Every key for `name` in the order they are tried: the main key (if set),
+  then the backups in the order they were added.
+  """
+  @spec keys(String.t()) :: [String.t()]
+  def keys(name) when name in @secret_names do
+    case get_secret(name) do
+      main when main in [nil, ""] -> backup_keys(name)
+      main -> [main | backup_keys(name)]
+    end
+  end
+
+  @doc "The backup keys for `name`, in order, without the main key."
+  @spec backup_keys(String.t()) :: [String.t()]
+  def backup_keys(name) when name in @secret_names do
+    for blob <- row().secrets[backup_name(name)] || [],
+        {:ok, plain} <- [Secrets.decrypt(blob)],
+        do: plain
+  end
+
+  @spec masked_backup_keys(String.t()) :: [String.t()]
+  def masked_backup_keys(name), do: Enum.map(backup_keys(name), &mask/1)
+
+  @doc "Adds a backup key after the others, encrypted like the main key. At most #{@max_backups}."
+  @spec add_backup_key(String.t(), String.t()) :: :ok | {:error, :duplicate | :too_many}
+  def add_backup_key(name, value) when name in @secret_names and is_binary(value) do
+    value = String.trim(value)
+    backups = backup_keys(name)
+
+    cond do
+      value in keys(name) ->
+        {:error, :duplicate}
+
+      length(backups) >= @max_backups ->
+        {:error, :too_many}
+
+      true ->
+        put_backups(name, backups ++ [value])
+    end
+  end
+
+  @doc "Removes the backup key at `index` (0 is the first backup)."
+  @spec delete_backup_key(String.t(), non_neg_integer()) :: :ok
+  def delete_backup_key(name, index) when name in @secret_names and is_integer(index) do
+    put_backups(name, List.delete_at(backup_keys(name), index))
+  end
+
+  defp put_backups(name, keys) do
+    row = row()
+    blobs = Enum.map(keys, &Secrets.encrypt/1)
+    update!(row, secrets: Map.put(row.secrets, backup_name(name), blobs))
+    :ok
+  end
+
+  defp backup_name(name), do: name <> "_backups"
+
+  defp mask(secret) do
+    prefix =
+      case Regex.run(~r/\A[A-Za-z]{1,8}_/, secret) do
+        [head] -> head
+        nil -> ""
+      end
+
+    prefix <> "••••" <> String.slice(secret, -4, 4)
   end
 
   @doc false

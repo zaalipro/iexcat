@@ -2,14 +2,15 @@ defmodule Iexcat.Catalog do
   @moduledoc """
   Model and voice lists for Settings, fetched with the stored keys and cached
   in ETS for 6 hours under `{kind, sha256(key)}`, so a new key gets fresh
-  lists. Only successful answers are cached. ElevenLabs plan info is never
+  lists. Each key is cached on its own, and the stored keys are tried in
+  turn (`Iexcat.Keys`). Only successful answers are cached. ElevenLabs plan info is never
   cached because it shows the characters left.
 
   The GenServer only owns the table; lookups and fetches run in the caller.
   """
   use GenServer
 
-  alias Iexcat.{Brain, ProviderError, Settings}
+  alias Iexcat.{Brain, Keys, ProviderError, Settings}
   alias Iexcat.Providers.{ElevenLabs, Groq}
 
   @table __MODULE__
@@ -30,36 +31,37 @@ defmodule Iexcat.Catalog do
     {:ok, nil}
   end
 
-  @doc "Groq models by role: `ears`, `mouth` and (not shown in Settings) `chat`."
+  @doc """
+  Groq models by role: `ears`, `mouth` and (not shown in Settings) `chat`.
+
+  Each list without a key argument tries the stored keys in turn
+  (`Iexcat.Keys`); with a key it asks with that key only.
+  """
   @spec groq_models() ::
           {:ok, %{ears: [String.t()], mouth: [String.t()], chat: [String.t()]}}
           | {:error, ProviderError.t()}
-  def groq_models do
-    with {:ok, key} <- key("groq", :groq) do
-      cached(:groq_models, key, fn -> Groq.list_models(key) end)
-    end
-  end
+  def groq_models, do: rotate("groq", &groq_models/1)
+
+  def groq_models(key), do: cached(:groq_models, key, fn -> Groq.list_models(key) end)
 
   @spec elevenlabs_models() :: {:ok, [ElevenLabs.model()]} | {:error, ProviderError.t()}
-  def elevenlabs_models do
-    with {:ok, key} <- key("elevenlabs", :elevenlabs) do
-      cached(:elevenlabs_models, key, fn -> ElevenLabs.list_models(key) end)
-    end
-  end
+  def elevenlabs_models, do: rotate("elevenlabs", &elevenlabs_models/1)
+
+  def elevenlabs_models(key),
+    do: cached(:elevenlabs_models, key, fn -> ElevenLabs.list_models(key) end)
 
   @spec elevenlabs_voices() :: {:ok, [ElevenLabs.voice()]} | {:error, ProviderError.t()}
-  def elevenlabs_voices do
-    with {:ok, key} <- key("elevenlabs", :elevenlabs) do
-      cached(:elevenlabs_voices, key, fn -> ElevenLabs.list_voices(key) end)
-    end
-  end
+  def elevenlabs_voices, do: rotate("elevenlabs", &elevenlabs_voices/1)
+
+  def elevenlabs_voices(key),
+    do: cached(:elevenlabs_voices, key, fn -> ElevenLabs.list_voices(key) end)
 
   @doc "The plan and characters left. Never cached."
   @spec elevenlabs_user() ::
           {:ok, %{tier: String.t(), chars_left: non_neg_integer()}} | {:error, ProviderError.t()}
-  def elevenlabs_user do
-    with {:ok, key} <- key("elevenlabs", :elevenlabs), do: ElevenLabs.user_info(key)
-  end
+  def elevenlabs_user, do: rotate("elevenlabs", &ElevenLabs.user_info/1)
+
+  def elevenlabs_user(key), do: ElevenLabs.user_info(key)
 
   @doc "Model ids from the Brain endpoint in Settings (the key is optional)."
   @spec brain_models() ::
@@ -67,8 +69,14 @@ defmodule Iexcat.Catalog do
           | {:ok, [String.t()], [suggested_base: String.t()]}
           | {:error, ProviderError.t()}
   def brain_models do
+    case Settings.keys("brain") do
+      [] -> brain_models(nil)
+      keys -> Keys.with_rotation("brain", keys, &brain_models/1)
+    end
+  end
+
+  def brain_models(key) do
     brain = Settings.get()["brain"]
-    key = Settings.get_secret("brain")
 
     config = %{
       format: brain["format"],
@@ -88,13 +96,13 @@ defmodule Iexcat.Catalog do
   """
   @spec groq_mouth_check(String.t()) :: {:ok, :works} | {:error, ProviderError.t()}
   def groq_mouth_check(model) do
-    with {:ok, key} <- key("groq", :groq) do
+    rotate("groq", fn key ->
       cached({:groq_mouth, model}, key, fn ->
         voice = List.first(Groq.voices(model)) || "autumn"
 
         with {:ok, _audio} <- Groq.speak(key, "Hi.", model, voice), do: {:ok, :works}
       end)
-    end
+    end)
   end
 
   @doc "Drops every cached list of `kind`."
@@ -119,13 +127,5 @@ defmodule Iexcat.Catalog do
     end
   end
 
-  defp key(name, provider) do
-    case Settings.get_secret(name) do
-      key when is_binary(key) and key != "" ->
-        {:ok, key}
-
-      _ ->
-        {:error, %ProviderError{provider: provider, kind: :auth, detail: "no key stored"}}
-    end
-  end
+  defp rotate(name, fetch), do: Keys.with_rotation(name, Settings.keys(name), fetch)
 end

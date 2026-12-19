@@ -19,6 +19,9 @@ defmodule Iexcat.Application do
       {Iexcat.RateLimit, clean_period: :timer.minutes(1)},
       # One process per live voice session, registered by session id.
       {Registry, keys: :unique, name: Iexcat.Voice.Registry},
+      # Which of each provider's keys last worked. Before the sessions, so it
+      # outlives them on shutdown.
+      Iexcat.Keys,
       Iexcat.Voice.SessionSupervisor,
       Iexcat.Catalog,
       # Start to serve requests, typically the last entry

@@ -100,6 +100,39 @@ defmodule IexcatWeb.VoiceChannelTest do
     assert Projects.read_memory(project) =~ ~r/green/i
   end
 
+  # Ears and Brain hand over from a rejected main key to the backup. The Groq
+  # Mouth then tries both keys too and ends on Orpheus' terms, not on the
+  # rejected key.
+  @tag :groq
+  test "a rejected key hands over to the backup for Ears and Brain",
+       %{socket: socket, topic: topic, session: session} do
+    key = System.get_env("GROQ_API_KEY")
+
+    for name <- ~w(groq brain) do
+      :ok = Settings.put_secret(name, "gsk_invalid_backup_test")
+      :ok = Settings.add_backup_key(name, key)
+    end
+
+    :ok = Settings.put(["mouth"], %{Settings.get()["mouth"] | "provider" => "groq"})
+
+    # ProviderError.message/1 for Groq's answer to an Orpheus request.
+    terms =
+      "Groq needs you to accept this model's terms once at " <>
+        "https://console.groq.com/playground?model=canopylabs%2Forpheus-v1-english, then try again."
+
+    channel = start_talking(socket, topic)
+    say(channel, "What is two plus two? Answer in one short sentence.")
+
+    assert_push "error", %{text: text}, @reply_timeout
+    refute text == "Groq rejected the key. Update it in Settings."
+    assert text == terms
+
+    assert Enum.any?(
+             Sessions.transcript(session.id),
+             &(&1.role == "user" and &1.content =~ ~r/\b(two|2) plus (two|2)\b/i)
+           )
+  end
+
   @tag :groq
   test "silent turn is ignored", %{socket: socket, topic: topic, session: session} do
     channel = start_talking(socket, topic)
