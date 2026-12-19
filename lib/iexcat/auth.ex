@@ -31,6 +31,20 @@ defmodule Iexcat.Auth do
     :ok
   end
 
+  @doc """
+  Drops a password set in Settings, so `IEXCAT_PASSWORD_HASH` (written by the
+  installer) applies again, and then signs every device out.
+  """
+  @spec reset_password() :: :ok
+  def reset_password do
+    row = Settings.row()
+
+    if row.password_hash,
+      do: Settings.update!(row, password_hash: nil, generation: row.generation + 1)
+
+    :ok
+  end
+
   @spec generation() :: integer()
   def generation, do: Settings.row().generation
 

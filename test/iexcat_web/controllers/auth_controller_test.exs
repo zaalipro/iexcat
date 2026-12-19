@@ -39,6 +39,28 @@ defmodule IexcatWeb.AuthControllerTest do
     assert html_response(conn, 429) =~ "Too many tries. Wait a minute and try again."
   end
 
+  # The installer runs Release.reset_password after writing a new
+  # IEXCAT_PASSWORD_HASH, so a password set from the command line wins over
+  # one changed in Settings.
+  test "the installer's password works again after a reset", %{conn: conn} do
+    :ok = Auth.change_password("set in settings")
+    signed_in = post(conn, ~p"/login", %{"password" => "set in settings"})
+    assert redirected_to(signed_in) == ~p"/"
+    assert html_response(post(conn, ~p"/login", %{"password" => "correct horse"}), 200)
+
+    :ok = Iexcat.Release.reset_password()
+
+    assert redirected_to(post(conn, ~p"/login", %{"password" => "correct horse"})) == ~p"/"
+    assert html_response(post(conn, ~p"/login", %{"password" => "set in settings"}), 200)
+    # Devices signed in with the old password are signed out.
+    assert redirected_to(signed_in |> recycle() |> get(~p"/")) == ~p"/login"
+
+    # Without a password set in Settings there is nothing to reset.
+    generation = Auth.generation()
+    :ok = Iexcat.Release.reset_password()
+    assert Auth.generation() == generation
+  end
+
   test "correct password signs in and remember sets a 30-day cookie", %{conn: conn} do
     conn = post(conn, ~p"/login", %{"password" => "correct horse", "remember" => "true"})
     assert redirected_to(conn) == ~p"/"

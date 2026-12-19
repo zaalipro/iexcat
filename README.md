@@ -33,7 +33,7 @@ It asks for a password and serves `http://localhost:4000` (no Caddy; browsers al
 
 ## Updating
 
-Run the same install command again. It keeps your secrets, password and settings, pulls the newest image (or rebuilds from source) and restarts. To change the password from the command line, rerun it with `IEXCAT_PASSWORD` set; you can also change it in Settings.
+Run the same install command again. It keeps your secrets, password and settings, pulls the newest image (or rebuilds from source) and restarts. To change the password from the command line, rerun it with `IEXCAT_PASSWORD` set; this also replaces a password changed in Settings, and then signs every device out. You can also change it in Settings.
 
 To try a branch build before it is merged, run the installer from a checkout of that branch and pass its image:
 

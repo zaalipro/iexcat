@@ -216,6 +216,11 @@ for _ in $(seq 1 60); do
   sleep 2
 done
 [ -n "$healthy" ] || die "iexcat did not become healthy. See: cd $DIR && docker compose logs app"
+# A password given here replaces one changed in Settings (which signs every device out).
+if [ -n "$PASSWORD" ]; then
+  docker compose exec -T app bin/iexcat eval 'Iexcat.Release.reset_password()' </dev/null >/dev/null ||
+    die "Could not reset the password. See: cd $DIR && docker compose logs app"
+fi
 
 # 6. IP mode: fall back to a self-signed certificate if Let's Encrypt can't issue one.
 if [ "$MODE" = server ] && [ -z "$DOMAIN" ]; then
