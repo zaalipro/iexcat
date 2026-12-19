@@ -103,6 +103,11 @@ defmodule Iexcat.ProviderError do
       ]) ->
         :quota
 
+      # ElevenLabs answers 402 "payment_required" for features the plan lacks
+      # (e.g. library voices on the free plan); running out is "quota_exceeded".
+      String.contains?(text, "payment_required") ->
+        :forbidden
+
       status == 401 ->
         :auth
 
