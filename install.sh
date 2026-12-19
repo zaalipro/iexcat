@@ -54,10 +54,10 @@ ask() { # ask <prompt> [silent] -> reads one line from the terminal
   [ -r /dev/tty ] || die "No terminal to ask on. Set IEXCAT_PASSWORD (and IEXCAT_DOMAIN or IEXCAT_PORT)."
   local answer
   if [ "${2:-}" = silent ]; then
-    IFS= read -r -s -p "$1" answer </dev/tty
+    IFS= read -r -s -p "$1" answer </dev/tty || die "No terminal to ask on. Set IEXCAT_PASSWORD (and IEXCAT_DOMAIN or IEXCAT_PORT)."
     printf '\n' >/dev/tty
   else
-    IFS= read -r -p "$1" answer </dev/tty
+    IFS= read -r -p "$1" answer </dev/tty || die "No terminal to ask on. Set IEXCAT_PASSWORD (and IEXCAT_DOMAIN or IEXCAT_PORT)."
   fi
   printf '%s' "$answer"
 }
@@ -103,6 +103,8 @@ fi
 if [ "$MODE" = server ]; then
   if [ -f .env ]; then
     DOMAIN="${IEXCAT_DOMAIN-$(env_get IEXCAT_DOMAIN)}"
+  elif [ -z "${IEXCAT_DOMAIN+set}" ] && [ -n "${IEXCAT_PORT:-}" ]; then
+    DOMAIN="" # IEXCAT_PORT alone chooses the IP address.
   else
     DOMAIN="${IEXCAT_DOMAIN-$(ask "Domain (leave empty to use this server's IP address): ")}"
   fi
