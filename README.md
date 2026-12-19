@@ -35,7 +35,14 @@ It asks for a password and serves `http://localhost:4000` (no Caddy; browsers al
 
 Run the same install command again. It keeps your secrets, password and settings, pulls the newest image and restarts. To change the password from the command line, rerun it with `IEXCAT_PASSWORD` set; you can also change it in Settings.
 
-To try a branch build, pass its image: `./install.sh --image ghcr.io/zaalipro/iexcat:feat-iexcat-v1` (add `--local` on a laptop).
+To try a branch build before it is merged, run the installer from a checkout of that branch and pass its image:
+
+```sh
+git clone -b feat/iexcat-v1 https://github.com/zaalipro/iexcat && cd iexcat
+sudo ./install.sh --image ghcr.io/zaalipro/iexcat:feat-iexcat-v1   # on a laptop: ./install.sh --local --image …
+```
+
+Later runs keep that image until you pass another `--image` (for example `--image ghcr.io/zaalipro/iexcat:latest`).
 
 ## Where things live
 
@@ -45,7 +52,7 @@ To try a branch build, pass its image: `./install.sh --image ghcr.io/zaalipro/ie
 
 ## Image
 
-GitHub Actions builds `ghcr.io/zaalipro/iexcat` for `linux/amd64` and `linux/arm64` on every push: `latest` from `main`, a branch tag such as `feat-iexcat-v1` from `feat/*` branches, and `sha-<commit>` for each build. Servers pull the image; they never build it.
+GitHub Actions builds `ghcr.io/zaalipro/iexcat` for `linux/amd64` and `linux/arm64` on every push: `latest` from `main`, a branch tag such as `feat-iexcat-v1` from `feat/*` branches, and `sha-<commit>` for each build. Servers pull the image; they never build it. GitHub creates the package as private on the first push: make it public once (the package's settings on GitHub, "Change visibility") so installs need no login.
 
 ## Development
 

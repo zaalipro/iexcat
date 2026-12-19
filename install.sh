@@ -126,18 +126,22 @@ else
   URL="http://localhost:4000"
 fi
 case "$PORT" in *[!0-9]* | "") die "The port must be a number." ;; esac
+# Caddy needs port 80 for the Let's Encrypt HTTP challenge and the http->https redirect.
+[ "$MODE" = local ] || [ "$PORT" != 80 ] || die "Port 80 is needed for the certificate. Choose another port."
 
 # 3. Image and password hash (hashed by the image itself; the password travels in the environment).
 # Local mode may use an image that only exists on this machine (e.g. --image iexcat:dev).
+say "Pulling $IMAGE..."
 if [ "$MODE" = server ]; then
   docker pull "$IMAGE"
-elif ! docker pull "$IMAGE" >/dev/null 2>&1; then
+elif ! docker pull "$IMAGE"; then
   docker image inspect "$IMAGE" >/dev/null 2>&1 || die "Could not pull $IMAGE."
+  say "Using the local image $IMAGE."
 fi
 if [ -n "$PASSWORD" ]; then
   PASSWORD_HASH="$(PW="$PASSWORD" SECRET_KEY_BASE="$SECRET_KEY_BASE" IEXCAT_ENCRYPTION_KEY="$ENCRYPTION_KEY" \
     docker run --rm -e PW -e SECRET_KEY_BASE -e IEXCAT_ENCRYPTION_KEY "$IMAGE" \
-    bin/iexcat eval 'IO.puts(Iexcat.Release.hash_password(System.get_env("PW")))' | tail -n 1)"
+    bin/iexcat eval 'IO.puts(Iexcat.Release.hash_password(System.get_env("PW")))' | tail -n 1)" || PASSWORD_HASH=""
   case "$PASSWORD_HASH" in '$argon2id$'*) ;; *) die "Could not hash the password with $IMAGE." ;; esac
 fi
 
@@ -158,8 +162,10 @@ IEXCAT_GID='$(id -g)'
 EOF
 umask 022
 
+old_caddyfile=""
 if [ "$MODE" = server ]; then
   fetch docker-compose.yml docker-compose.yml
+  [ ! -f Caddyfile ] || old_caddyfile="$(cat Caddyfile)"
   if [ -n "$DOMAIN" ]; then fetch deploy/Caddyfile.domain Caddyfile; else fetch deploy/Caddyfile.ip Caddyfile; fi
   chown 1000:1000 data
 else
@@ -169,10 +175,14 @@ fi
 # 5. Start and wait for the health check.
 if [ "$MODE" = server ]; then docker compose pull; fi
 docker compose up -d --remove-orphans
+# Caddy doesn't watch its config: on a rerun, restart it if the Caddyfile changed
+# (e.g. back from the self-signed fallback to Let's Encrypt).
+if [ -n "$old_caddyfile" ] && [ "$old_caddyfile" != "$(cat Caddyfile)" ]; then docker compose restart caddy; fi
 say "Starting iexcat..."
 healthy=""
 for _ in $(seq 1 60); do
-  if docker compose exec -T app curl -fsS http://localhost:4000/healthz >/dev/null 2>&1; then
+  # </dev/null: exec forwards stdin, which would eat the rest of this script under `curl | bash`.
+  if docker compose exec -T app curl -fsS http://localhost:4000/healthz </dev/null >/dev/null 2>&1; then
     healthy=yes
     break
   fi
@@ -184,7 +194,7 @@ done
 if [ "$MODE" = server ] && [ -z "$DOMAIN" ]; then
   say "Getting a certificate for $PUBLIC_IP..."
   cert=""
-  for _ in $(seq 1 30); do
+  for _ in $(seq 1 40); do
     if curl -fsS --connect-to "$PUBLIC_IP:$PORT:127.0.0.1:$PORT" "$URL/healthz" >/dev/null 2>&1; then
       cert=yes
       break

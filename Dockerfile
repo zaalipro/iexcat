@@ -9,7 +9,8 @@ ARG BUILDER_IMAGE="docker.io/hexpm/elixir:${ELIXIR_VERSION}-erlang-${OTP_VERSION
 ARG RUNNER_IMAGE="docker.io/debian:${DEBIAN_VERSION}"
 
 # 1. VAD npm packages (vad-web, onnxruntime-web); `mix assets.deploy` copies them to priv/static/vad.
-FROM docker.io/node:22-slim AS assets
+# The files are platform-independent, so npm runs natively instead of under QEMU.
+FROM --platform=$BUILDPLATFORM docker.io/node:22-slim AS assets
 WORKDIR /assets
 COPY assets/package.json assets/package-lock.json ./
 RUN npm ci --no-audit --no-fund
