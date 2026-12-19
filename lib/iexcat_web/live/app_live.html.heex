@@ -140,22 +140,12 @@
       <span>{state_label(@orb_state)}</span>
     </button>
 
-    <section
+    <.live_component
       :if={@live_action == :settings}
-      id="settings-panel"
-      class="settings-panel"
-      aria-label="Settings"
-    >
-      <header class="settings-top">
-        <h2>Settings</h2>
-        <.link
-          patch={if @session, do: ~p"/s/#{@session.id}", else: ~p"/"}
-          class="txt-btn"
-          id="close-settings"
-        >
-          Close
-        </.link>
-      </header>
-    </section>
+      module={IexcatWeb.SettingsComponent}
+      id="settings"
+      host={@host}
+      close_to={if @session, do: ~p"/s/#{@session.id}", else: ~p"/"}
+    />
   </div>
 </Layouts.app>

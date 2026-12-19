@@ -42,9 +42,15 @@ defmodule IexcatWeb.AppLive do
        project_form: project_form(),
        topics: [],
        seen: %{},
-       files_rev: 0
+       files_rev: 0,
+       host: host(socket.host_uri)
      )}
   end
+
+  # The server address shown read-only in Settings → Access.
+  defp host(%URI{host: host, port: port}) when port in [nil, 80, 443], do: host
+  defp host(%URI{host: host, port: port}), do: "#{host}:#{port}"
+  defp host(_not_mounted_at_router), do: nil
 
   @impl true
   def handle_params(%{"session_id" => id}, _uri, socket) do
@@ -184,6 +190,9 @@ defmodule IexcatWeb.AppLive do
   def handle_info({:clear_toast, ref}, %{assigns: %{toast: %{ref: ref} = toast}} = socket) do
     {:noreply, assign(socket, toast: %{toast | on: false})}
   end
+
+  # Settings saved a provider key.
+  def handle_info({:secrets_changed}, socket), do: {:noreply, refresh_shell(socket)}
 
   # Late messages from a project or session we just switched away from.
   def handle_info(_message, socket), do: {:noreply, socket}

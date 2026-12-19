@@ -17,6 +17,7 @@ defmodule Iexcat.Application do
       {DNSCluster, query: Application.get_env(:iexcat, :dns_cluster_query) || :ignore},
       {Phoenix.PubSub, name: Iexcat.PubSub},
       {Iexcat.RateLimit, clean_period: :timer.minutes(1)},
+      Iexcat.Catalog,
       # Start a worker by calling: Iexcat.Worker.start_link(arg)
       # {Iexcat.Worker, arg},
       # Start to serve requests, typically the last entry

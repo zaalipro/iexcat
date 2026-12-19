@@ -27,6 +27,7 @@ defmodule IexcatWeb.Router do
 
     get "/login", AuthController, :new
     post "/login", AuthController, :create
+    post "/login/renew", AuthController, :renew
     delete "/logout", AuthController, :delete
   end
 

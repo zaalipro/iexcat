@@ -57,6 +57,10 @@ config :logger, :default_formatter,
 # Use Jason for JSON parsing in Phoenix
 config :phoenix, :json_library, Jason
 
+# Keep passwords, provider keys (Settings' "api_key" fields) and sign-in
+# tokens out of request and LiveView event logs.
+config :phoenix, :filter_parameters, ["password", "api_key", "token"]
+
 # Import environment specific config. This must remain at the bottom
 # of this file so it overrides the configuration defined above.
 import_config "#{config_env()}.exs"
