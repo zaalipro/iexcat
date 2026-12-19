@@ -308,7 +308,9 @@ button { cursor: pointer }
   .side .tabs { padding: 4px 16px 0 }
   .side .t-transcript, .side[data-tab="transcript"] .tabs { display: none }
   .side .pane { padding: 16px 24px 120px }
-  .side .pane textarea { font-size: 15px; min-height: 0 }
+  .side .pane textarea { min-height: 0 }
+  /* iOS Safari zooms into any field under 16px when it is focused */
+  .side .pane textarea, .field, .rail-form .field, .settings-panel .inp, .settings-panel .sel, .settings-panel .v-search input { font-size: 16px }
 
   /* the conversation shrinks into a pill while a sheet is open */
   .pill { display: flex; position: fixed; left: 50%; bottom: calc(26px + env(safe-area-inset-bottom)); transform: translate(-50%, 170%); align-items: center; gap: 12px; padding: 7px 22px 7px 7px; border-radius: 999px; background: #1C1A18; border: 1px solid var(--line-hi); box-shadow: 0 16px 40px rgba(0, 0, 0, .55); z-index: 6; visibility: hidden; transition: transform .5s var(--ease), visibility 0s .5s; cursor: pointer; font-weight: 500; font-size: 14px; white-space: nowrap }
