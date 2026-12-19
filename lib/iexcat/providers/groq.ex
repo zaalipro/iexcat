@@ -22,6 +22,9 @@ defmodule Iexcat.Providers.Groq do
       ids = for %{"id" => id} = m <- data, m["active"] != false, do: id
       groups = Enum.group_by(ids, &classify/1)
       {:ok, %{ears: groups[:ears] || [], mouth: groups[:mouth] || [], chat: groups[:chat] || []}}
+    else
+      {:error, _} = error -> error
+      {:ok, _} -> unexpected("unexpected model list")
     end
   end
 
@@ -44,6 +47,9 @@ defmodule Iexcat.Providers.Groq do
     with {:ok, %{"text" => text}} <-
            request(key, method: :post, url: "/audio/transcriptions", form_multipart: fields) do
       {:ok, String.trim(text)}
+    else
+      {:error, _} = error -> error
+      {:ok, _} -> unexpected("unexpected transcription response")
     end
   end
 
@@ -58,7 +64,7 @@ defmodule Iexcat.Providers.Groq do
           {:ok, %{pcm: pcm, rate: rate}}
 
         :error ->
-          {:error, %ProviderError{provider: :groq, kind: :unknown, detail: "unreadable WAV"}}
+          unexpected("unreadable WAV")
       end
     end
   end
@@ -69,6 +75,9 @@ defmodule Iexcat.Providers.Groq do
       do: ~w(autumn diana hannah austin daniel troy),
       else: []
   end
+
+  defp unexpected(detail),
+    do: {:error, %ProviderError{provider: :groq, kind: :unknown, detail: detail}}
 
   defp request(key, opts) do
     [base_url: @base, auth: {:bearer, key}, retry: false, receive_timeout: 30_000]

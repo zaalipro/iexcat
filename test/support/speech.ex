@@ -24,8 +24,12 @@ defmodule Test.Speech do
 
         {:error, _} ->
           wav = synthesize(text)
+          # Async tests may share a phrase: write then rename so no reader
+          # ever sees a half-written file.
           File.mkdir_p!(@dir)
-          File.write!(path, wav)
+          tmp = "#{path}.#{System.unique_integer([:positive])}.tmp"
+          File.write!(tmp, wav)
+          File.rename!(tmp, path)
           wav
       end
 
