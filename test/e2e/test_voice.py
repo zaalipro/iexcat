@@ -14,18 +14,9 @@ import re
 import pytest
 from playwright.sync_api import expect
 
+from conftest import wait_for_states
+
 SPEAK = os.environ.get("IEXCAT_E2E_SPEAK") == "1"
-
-# True when the state line showed `seq` in this order (other states may sit between).
-SEEN_IN_ORDER = """seq => {
-  let i = 0
-  for (const s of window.__states) if (s === seq[i]) i++
-  return i === seq.length
-}"""
-
-
-def wait_for_states(page, seq, timeout_ms):
-    page.wait_for_function(SEEN_IN_ORDER, arg=seq, timeout=timeout_ms)
 
 
 def open_transcript(page):

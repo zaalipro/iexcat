@@ -19,3 +19,6 @@ npm-debug.log
 *.db-*
 /iexcat-data/
 .env
+
+# Python bytecode from the browser tests
+__pycache__/
