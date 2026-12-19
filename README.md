@@ -12,7 +12,7 @@ curl -fsSL https://raw.githubusercontent.com/zaalipro/iexcat/main/install.sh | s
 
 It installs Docker if needed, asks for a password, an optional domain and, without a domain, a port (default 8443). Then it starts iexcat behind Caddy and prints the URL.
 
-- **With a domain**, it serves `https://<domain>`. The domain's DNS must point at the server, and ports 80 and 443 must be open.
+- **With a domain**, it serves `https://<domain>`. The domain's DNS must point at the server, and ports 80 and 443 must be open. Use an A record only, no AAAA: Docker forwards IPv6 visitors from one internal address, so they would all share one sign-in rate limit, and a stranger could lock you out.
 - **Without a domain**, it serves `https://<server-ip>:<port>` with a free Let's Encrypt certificate for the IP. Ports 80 and the chosen port must be open. If the certificate can't be issued, it falls back to a self-signed one and tells you; your browser will then warn before you continue.
 
 To skip the questions, set `IEXCAT_PASSWORD`, `IEXCAT_DOMAIN` and/or `IEXCAT_PORT`:
