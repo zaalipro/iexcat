@@ -17,6 +17,7 @@ defmodule Iexcat.ProviderError do
           | :context_length
           | :tools_unsupported
           | :network
+          | :terms_required
           | :unknown
 
   @type t :: %__MODULE__{
@@ -72,6 +73,9 @@ defmodule Iexcat.ProviderError do
       :network ->
         "Couldn't reach #{name}. Check the connection or the address in Settings."
 
+      :terms_required ->
+        "#{name} needs you to accept this model's terms once#{terms_link(e.detail)}, then try again."
+
       :bad_request ->
         "#{name} couldn't handle the request: #{short(e.detail)}"
 
@@ -88,6 +92,9 @@ defmodule Iexcat.ProviderError do
     text = String.downcase(detail || "")
 
     cond do
+      String.contains?(text, "terms acceptance") ->
+        :terms_required
+
       String.contains?(text, [
         "quota_exceeded",
         "insufficient_quota",
@@ -130,6 +137,13 @@ defmodule Iexcat.ProviderError do
 
   defp status_prefix(%{"status" => s}) when is_binary(s), do: s <> ": "
   defp status_prefix(_), do: ""
+
+  defp terms_link(detail) do
+    case Regex.run(~r{https://\S+[^\s.,)]}, detail || "") do
+      [url] -> " at " <> url
+      _ -> " in its console"
+    end
+  end
 
   defp short(nil), do: "no details given."
   defp short(text), do: text |> String.slice(0, 160) |> String.trim()

@@ -1,4 +1,5 @@
 defmodule Iexcat.BrainTest do
+  import Iexcat.Live, only: [retrying: 1]
   use ExUnit.Case, async: true
 
   # Rate-limit retries below can wait up to a minute per call.
@@ -144,18 +145,5 @@ defmodule Iexcat.BrainTest do
              end)
 
     assert String.trim(text) != ""
-  end
-
-  # Groq's free tier allows 10 requests a minute per model, shared by every live
-  # test on this key. A 429 waits out the window; any other result is returned.
-  defp retrying(fun, attempts \\ 6) do
-    case fun.() do
-      {:error, %{kind: :rate_limited}} when attempts > 1 ->
-        Process.sleep(10_000)
-        retrying(fun, attempts - 1)
-
-      result ->
-        result
-    end
   end
 end

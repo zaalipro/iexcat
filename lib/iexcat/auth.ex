@@ -7,12 +7,23 @@ defmodule Iexcat.Auth do
   @spec verify_password(String.t()) :: boolean()
   def verify_password(pw) when is_binary(pw) do
     case Settings.row().password_hash || System.get_env("IEXCAT_PASSWORD_HASH") do
-      hash when is_binary(hash) and hash != "" -> Argon2.verify_pass(pw, hash)
+      hash when is_binary(hash) and hash != "" -> verify_hash(pw, hash)
       _ -> Argon2.no_user_verify()
     end
   end
 
   def verify_password(_), do: Argon2.no_user_verify()
+
+  # A mangled hash (e.g. "$" eaten by shell or compose interpolation) must fail
+  # sign-in, not crash the request.
+  defp verify_hash(pw, hash) do
+    Argon2.verify_pass(pw, hash)
+  rescue
+    ArgumentError ->
+      require Logger
+      Logger.error("IEXCAT_PASSWORD_HASH is not a valid Argon2 hash; sign-in is refused")
+      Argon2.no_user_verify()
+  end
 
   @spec change_password(String.t()) :: :ok
   def change_password(new) when is_binary(new) and new != "" do
