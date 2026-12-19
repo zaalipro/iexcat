@@ -1472,10 +1472,10 @@ defmodule IexcatWeb.SettingsComponent do
                 }
               </script>
             </div>
-            <p :if={@voice_note} class={["status", note_class(@voice_note)]} id="voice-note">
+            <p :if={@voice_note} class={["status", note_class(@voice_note)]} id="voice-picker-note">
               <i></i>{elem(@voice_note, 1)}
             </p>
-            <p :if={!@voice_note && @hint} class="hint" id="voice-note">{@hint}</p>
+            <p :if={!@voice_note && @hint} class="hint" id="voice-picker-note">{@hint}</p>
             <form id="tune-form" phx-change="save" phx-target={@myself}>
               <details id="tune" phx-mounted={JS.ignore_attributes("open")}>
                 <summary>Tune the voice</summary>

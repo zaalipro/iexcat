@@ -148,6 +148,26 @@ defmodule IexcatWeb.SettingsTest do
     end
   end
 
+  # Settings opens over the talk screen, whose voice client writes into
+  # #voice-note; the voice picker's own line must not take that id.
+  test "a voice picker error shows in Settings without clashing with the talk screen",
+       %{conn: conn} do
+    {:ok, project} = Iexcat.Projects.create_project("TikTok recommendation")
+    {:ok, _session} = Iexcat.Sessions.create_session(project.id)
+    :ok = Settings.put(["mouth", "provider"], "elevenlabs")
+
+    {:ok, view, _html} = live(conn, ~p"/settings")
+    assert has_element?(view, "#talk #voice-note")
+
+    view |> element("#voice-tab-lib") |> render_click()
+    view |> form("#voice-search", %{q: "calm"}) |> render_change()
+    render_async(view)
+
+    assert has_element?(view, "#voice-picker-note.err")
+    assert has_element?(view, "#talk #voice-note")
+    refute has_element?(view, "#settings-panel #voice-note")
+  end
+
   @tag :groq
   test "brain test connection succeeds against groq", %{conn: conn} do
     :ok = Settings.put(["brain", "format"], "openai_chat")
