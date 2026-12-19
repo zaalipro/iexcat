@@ -9,6 +9,11 @@ defmodule Iexcat.Keys do
   the call. The working key is remembered in memory by its SHA-256, so a
   restart starts again from the main key.
 
+  When every key is rate limited and the provider says when to try again
+  (Groq's free tier limits tokens per minute, so a quick back and forth hits
+  it), the call waits that long and tries the keys again, for at most 20
+  seconds in all: a short pause beats making the user repeat themselves.
+
   The GenServer only owns the table; calls run in the caller.
   """
   use GenServer
@@ -17,6 +22,9 @@ defmodule Iexcat.Keys do
 
   @table __MODULE__
   @rotate [:auth, :forbidden, :quota, :rate_limited, :terms_required]
+  @max_wait_ms 20_000
+  # Groq's hint is exact to the token; a little extra avoids missing by one.
+  @margin_ms 500
 
   def start_link(_opts), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
 
@@ -37,7 +45,26 @@ defmodule Iexcat.Keys do
   def with_rotation(name, [], _fun),
     do: {:error, %ProviderError{provider: provider(name), kind: :auth, detail: "no key stored"}}
 
-  def with_rotation(name, keys, fun) do
+  def with_rotation(name, keys, fun), do: attempt(name, keys, fun, @max_wait_ms)
+
+  defp attempt(name, keys, fun, budget_ms) do
+    case pass(name, keys, fun) do
+      {:error, %ProviderError{kind: :rate_limited} = e} = error ->
+        case wait_ms(e.detail) do
+          ms when is_integer(ms) and ms + @margin_ms <= budget_ms ->
+            Process.sleep(ms + @margin_ms)
+            attempt(name, keys, fun, budget_ms - ms - @margin_ms)
+
+          _ ->
+            error
+        end
+
+      result ->
+        result
+    end
+  end
+
+  defp pass(name, keys, fun) do
     keys
     |> ordered(name)
     |> Enum.reduce_while(nil, fn key, last ->
@@ -75,6 +102,25 @@ defmodule Iexcat.Keys do
     hash = fingerprint(key)
     if :ets.lookup(@table, name) != [{name, hash}], do: :ets.insert(@table, {name, hash})
   end
+
+  # Groq says "Please try again in 7.66s" (or "450ms", "1m2.5s"). Waits
+  # beyond the budget, such as a spent daily quota, are not waited out.
+  defp wait_ms(detail) when is_binary(detail) do
+    case Regex.run(~r/try again in (?:(\d+)h)?(?:(\d+)m(?!s))?(?:(\d+(?:\.\d+)?)(ms|s))?/, detail) do
+      [_ | parts] ->
+        [h, m, v, unit] = parts ++ List.duplicate("", 4 - length(parts))
+        ms = num(h) * 3_600_000 + num(m) * 60_000 + num(v) * if(unit == "ms", do: 1, else: 1000)
+        if ms > 0, do: ceil(ms)
+
+      nil ->
+        nil
+    end
+  end
+
+  defp wait_ms(_detail), do: nil
+
+  defp num(""), do: 0
+  defp num(text), do: elem(Float.parse(text), 0)
 
   defp ok?(:ok), do: true
   defp ok?(result) when is_tuple(result) and elem(result, 0) == :ok, do: true

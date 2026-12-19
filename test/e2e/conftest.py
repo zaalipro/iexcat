@@ -40,7 +40,7 @@ key = System.fetch_env!("GROQ_API_KEY")
 :ok = Settings.put(["ears", "model"], "whisper-large-v3-turbo")
 :ok = Settings.put(["brain", "format"], "openai_chat")
 :ok = Settings.put(["brain", "base_url"], "https://api.groq.com/openai/v1")
-:ok = Settings.put(["brain", "model"], "openai/gpt-oss-20b")
+:ok = Settings.put(["brain", "model"], System.get_env("IEXCAT_TEST_BRAIN_MODEL", "openai/gpt-oss-20b"))
 :ok = Settings.put(["mouth", "provider"], "groq")
 {:ok, project} = Projects.create_project("Voice check")
 # Fresh sessions per browser engine: one for the spoken turn, one for the

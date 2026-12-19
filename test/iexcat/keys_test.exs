@@ -47,6 +47,43 @@ defmodule Iexcat.KeysTest do
     assert Keys.in_use("groq", []) == nil
   end
 
+  # Groq's free tier allows 7,000 to 8,000 (input) tokens a minute per model
+  # and answers "Please try again in N s" past it. Five 1,700-token prompts go
+  # over it whatever earlier tests used, and each needs at most ~15 s of refill.
+  @tag :groq
+  test "a per-minute limit on every key is waited out" do
+    brain = Iexcat.Live.groq_brain()
+    keys = [brain.api_key]
+    prompt = String.duplicate("hello ", 1_700)
+
+    call = fn key ->
+      case Req.post(brain.base_url <> "/chat/completions",
+             auth: {:bearer, key},
+             retry: false,
+             json: %{
+               model: brain.model,
+               max_completion_tokens: 1,
+               messages: [%{role: "user", content: prompt}]
+             }
+           ) do
+        {:ok, %{status: 200}} ->
+          :ok
+
+        {:ok, %{status: status, body: body}} ->
+          {:error, ProviderError.from_response(:groq, status, body)}
+
+        {:error, e} ->
+          {:error, ProviderError.network(:groq, e)}
+      end
+    end
+
+    runs = for _ <- 1..5, do: rotate("groq", keys, call)
+
+    assert Enum.map(runs, &elem(&1, 0)) == List.duplicate(:ok, 5)
+    # 8,500 tokens within seconds: at least one call was limited, waited and tried again.
+    assert runs |> Enum.map(&length(elem(&1, 1))) |> Enum.sum() >= 6
+  end
+
   @tag :groq
   test "a rejected key hands over to the next, which is then tried first" do
     keys = ["gsk_invalid_backup_test", System.get_env("GROQ_API_KEY")]
