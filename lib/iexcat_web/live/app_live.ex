@@ -7,8 +7,9 @@ defmodule IexcatWeb.AppLive do
 
   It follows `"project:<id>"` to refresh notes and memory when the files
   change, and `"session:<id>"` for the orb state, captions and toasts sent by
-  the live session process. The voice client is attached in the browser with
-  `data-token` (a `"voice"` `Phoenix.Token`) and `data-session-id` on `#talk`.
+  the live session process. The voice client (`phx-hook="Voice"`) is attached
+  in the browser with `data-token` (a `"voice"` `Phoenix.Token`),
+  `data-session-id` and `data-settings` on `#talk`.
   """
   use IexcatWeb, :live_view
 
@@ -37,6 +38,7 @@ defmodule IexcatWeb.AppLive do
        caption: nil,
        toast: nil,
        voice_token: Phoenix.Token.sign(IexcatWeb.Endpoint, "voice", %{gen: Auth.generation()}),
+       voice_settings: "{}",
        has_keys: false,
        adding_project: false,
        project_form: project_form(),
@@ -212,8 +214,21 @@ defmodule IexcatWeb.AppLive do
   defp refresh_shell(socket) do
     assign(socket,
       projects: Projects.list_projects(),
-      has_keys: Settings.get_secret("groq") != nil or Settings.get_secret("elevenlabs") != nil
+      has_keys: Settings.get_secret("groq") != nil or Settings.get_secret("elevenlabs") != nil,
+      voice_settings: voice_settings()
     )
+  end
+
+  # What the browser voice client (assets/js/voice_hook.js) reads from data-settings.
+  defp voice_settings do
+    %{"turn" => turn, "look" => look} = Settings.get()
+
+    JSON.encode!(%{
+      sensitivity: turn["sensitivity"],
+      wait_ms: turn["wait_ms"],
+      interrupt_by_voice: turn["interrupt_by_voice"],
+      playful: look["playful"]
+    })
   end
 
   defp open_session(socket, session) do

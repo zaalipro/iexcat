@@ -22,8 +22,10 @@
       class="center"
       id="talk"
       aria-label="Conversation"
+      phx-hook="Voice"
       data-token={@voice_token}
       data-session-id={@session && @session.id}
+      data-settings={@voice_settings}
     >
       <div :if={@session} class="c-top">
         <div class="c-title">
@@ -88,6 +90,7 @@
               <% true -> %>
             <% end %>
           </div>
+          <p id="voice-note" class="voice-note" phx-update="ignore" role="status"></p>
         <% else %>
           <div class="empty" id="empty-state">
             <h2>Create your first project</h2>
