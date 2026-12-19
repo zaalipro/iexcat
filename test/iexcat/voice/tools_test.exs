@@ -37,7 +37,7 @@ defmodule Iexcat.Voice.ToolsTest do
     :ok = Projects.write_notes(project, "# Skincare hooks\n\nNOTES-MARKER\n")
     :ok = Projects.append_memory(project, "MEMORY-MARKER")
     {:ok, session} = Sessions.create_session(project.id)
-    :ok = Sessions.compact(session.id, 20, "SUMMARY-MARKER")
+    :ok = Sessions.compact(session.id, [], "SUMMARY-MARKER")
     session = Sessions.get_session!(session.id)
 
     system = Prompt.system(project, session)

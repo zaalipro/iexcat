@@ -92,15 +92,18 @@ defmodule Iexcat.Sessions do
   @spec transcript(integer()) :: [Message.t()]
   def transcript(session_id), do: session_id |> messages_query() |> Repo.all()
 
-  @doc "Marks every active message except the last `keep_recent` as compacted and stores `summary`."
-  @spec compact(integer(), non_neg_integer(), String.t()) :: :ok
-  def compact(session_id, keep_recent, summary) do
-    ids = active_messages(session_id) |> Enum.map(& &1.id)
-    to_compact = Enum.take(ids, max(length(ids) - keep_recent, 0))
-
+  @doc """
+  Marks the messages with `ids` as compacted and stores `summary`. The ids are
+  exactly the messages the summary covers: rows added while it was being
+  written stay active.
+  """
+  @spec compact(integer(), [integer()], String.t()) :: :ok
+  def compact(session_id, ids, summary) do
     {:ok, :ok} =
       Repo.transaction(fn ->
-        from(m in Message, where: m.id in ^to_compact) |> Repo.update_all(set: [compacted: true])
+        from(m in Message, where: m.session_id == ^session_id and m.id in ^ids)
+        |> Repo.update_all(set: [compacted: true])
+
         session_id |> get_session!() |> Ecto.Changeset.change(summary: summary) |> Repo.update!()
         :ok
       end)

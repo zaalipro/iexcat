@@ -126,7 +126,8 @@ defmodule IexcatWeb.AppLiveTest do
       {:ok, _} = Sessions.add_message(session.id, %{role: role, content: content})
     end
 
-    :ok = Sessions.compact(session.id, 2, "The user asked which hooks worked best.")
+    ids = session.id |> Sessions.active_messages() |> Enum.take(2) |> Enum.map(& &1.id)
+    :ok = Sessions.compact(session.id, ids, "The user asked which hooks worked best.")
 
     {:ok, view, _html} = live(conn, ~p"/s/#{session.id}")
     view |> element("#tab-transcript") |> render_click()

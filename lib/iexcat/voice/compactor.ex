@@ -5,8 +5,9 @@ defmodule Iexcat.Voice.Compactor do
   One Brain call gets the compaction instructions as its system prompt and
   the previous summary plus a transcript of the messages being compacted as
   its user message. `save_memory` stays available (when memory is on) so
-  facts worth keeping are saved first. Every active message except the last
-  `keep_recent` is then marked compacted.
+  facts worth keeping are saved first. The messages that were summarised (every
+  active message except the last `keep_recent` at the start) are then marked
+  compacted; rows added during the Brain call stay active.
   """
 
   alias Iexcat.{Brain, ProviderError, Sessions}
@@ -41,7 +42,7 @@ defmodule Iexcat.Voice.Compactor do
       }
 
       with {:ok, summary} <- summarize(brain_config, request, project, @max_rounds) do
-        :ok = Sessions.compact(session.id, keep, summary)
+        :ok = Sessions.compact(session.id, Enum.map(to_compact, & &1.id), summary)
         {:ok, summary}
       end
     end
