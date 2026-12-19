@@ -7,12 +7,14 @@ import Config
 # before starting your production server.
 config :iexcat, IexcatWeb.Endpoint, cache_static_manifest: "priv/static/cache_manifest.json"
 
-# Caddy terminates TLS and sends X-Forwarded-Proto/-Port, so the conn carries the
-# browser's scheme and port (check_origin: :conn compares both). Local mode
-# (http://localhost:4000) is excluded. `:force_ssl` must be set at compile time.
+# Caddy terminates TLS and sends X-Forwarded-Proto/-Port/-For, so the conn carries
+# the browser's scheme, port (check_origin: :conn compares both) and IP (the login
+# rate limit is per client, not per proxy). Caddy overwrites these headers for
+# untrusted clients, and the app port is never published, so they can be trusted.
+# Local mode (http://localhost:4000) is excluded. `:force_ssl` is compile-time config.
 config :iexcat, IexcatWeb.Endpoint,
   force_ssl: [
-    rewrite_on: [:x_forwarded_proto, :x_forwarded_port],
+    rewrite_on: [:x_forwarded_proto, :x_forwarded_port, :x_forwarded_for],
     exclude: [hosts: ["localhost", "127.0.0.1"]]
   ]
 

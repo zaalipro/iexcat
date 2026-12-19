@@ -53,20 +53,26 @@ defmodule IexcatWeb.Endpoint do
 
   @remember_max_age 30 * 24 * 60 * 60
 
-  # "Remember this device" turns the session cookie into a 30-day cookie.
+  # "Remember this device" turns the session cookie into a 30-day cookie, and over
+  # https (behind Caddy) the cookie is marked secure.
   defp remember_cookie(conn, _opts) do
     Plug.Conn.register_before_send(conn, fn conn ->
       key = @session_options[:key]
 
-      case {conn.resp_cookies[key], conn.private[:plug_session]} do
-        {%{} = cookie, %{"remember" => true}} when not is_map_key(cookie, :max_age) ->
-          %{
-            conn
-            | resp_cookies:
-                Map.put(conn.resp_cookies, key, Map.put(cookie, :max_age, @remember_max_age))
-          }
+      case conn.resp_cookies[key] do
+        %{} = cookie ->
+          cookie =
+            cookie
+            |> then(&if(conn.scheme == :https, do: Map.put(&1, :secure, true), else: &1))
+            |> then(fn c ->
+              if conn.private[:plug_session]["remember"] == true and not is_map_key(c, :max_age),
+                do: Map.put(c, :max_age, @remember_max_age),
+                else: c
+            end)
 
-        _ ->
+          %{conn | resp_cookies: Map.put(conn.resp_cookies, key, cookie)}
+
+        nil ->
           conn
       end
     end)

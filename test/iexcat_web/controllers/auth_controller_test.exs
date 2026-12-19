@@ -51,6 +51,15 @@ defmodule IexcatWeb.AuthControllerTest do
     assert html_response(conn, 200)
   end
 
+  test "the session cookie is secure over https and not over http", %{conn: conn} do
+    https = post(conn, "https://www.example.com/login", %{"password" => "correct horse"})
+    assert https.resp_cookies["_iexcat_key"].secure == true
+    refute Map.has_key?(https.resp_cookies["_iexcat_key"], :max_age)
+
+    http = post(conn, ~p"/login", %{"password" => "correct horse"})
+    refute Map.get(http.resp_cookies["_iexcat_key"], :secure, false)
+  end
+
   test "rotate_generation signs out existing cookies", %{conn: conn} do
     conn = post(conn, ~p"/login", %{"password" => "correct horse"})
     assert redirected_to(conn) == ~p"/"
