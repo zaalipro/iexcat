@@ -36,6 +36,7 @@ defmodule Iexcat.Providers.ElevenLabsTest do
     assert is_integer(left) and left >= 0
   end
 
+  @tag :elevenlabs_credits
   test "speak_stream yields whole-sample pcm" do
     # The free plan can only use premade voices through the API.
     {:ok, voices} = ElevenLabs.list_voices(key())
@@ -58,6 +59,7 @@ defmodule Iexcat.Providers.ElevenLabsTest do
     assert Enum.all?(sizes, &(rem(&1, 2) == 0))
   end
 
+  @tag :elevenlabs_credits
   test "realtime STT commits a transcript" do
     {:ok, %{pcm: pcm, rate: 16_000}} = Wav.decode(File.read!(@speech))
 

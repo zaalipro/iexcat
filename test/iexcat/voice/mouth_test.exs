@@ -8,7 +8,7 @@ defmodule Iexcat.Voice.MouthTest do
   alias Iexcat.Settings
   alias Iexcat.Voice.Mouth
 
-  @tag :groq
+  @tag :groq_tts
   test "groq mouth speaks a 450-char unpunctuated text in <=200-char pieces" do
     :ok = Settings.put_secret("groq", System.get_env("GROQ_API_KEY"))
     :ok = Settings.put(["mouth", "provider"], "groq")

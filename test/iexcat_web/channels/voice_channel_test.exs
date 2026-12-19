@@ -51,6 +51,7 @@ defmodule IexcatWeb.VoiceChannelTest do
   end
 
   @tag :groq
+  @tag :tts
   test "a spoken question gets a spoken answer", %{socket: socket, topic: topic, session: session} do
     channel = start_talking(socket, topic)
     say(channel, "What is two plus two? Answer in one short sentence.")
@@ -65,6 +66,7 @@ defmodule IexcatWeb.VoiceChannelTest do
   end
 
   @tag :groq
+  @tag :tts
   test "interrupt stops audio and saves only what was heard",
        %{socket: socket, topic: topic, session: session} do
     channel = start_talking(socket, topic)
@@ -88,6 +90,7 @@ defmodule IexcatWeb.VoiceChannelTest do
   end
 
   @tag :groq
+  @tag :tts
   test "remember request saves memory and toasts",
        %{socket: socket, topic: topic, project: project} do
     channel = start_talking(socket, topic)
@@ -125,6 +128,7 @@ defmodule IexcatWeb.VoiceChannelTest do
   end
 
   @tag :groq
+  @tag :tts
   test "talking again while thinking merges into one user turn",
        %{socket: socket, topic: topic, session: session} do
     channel = start_talking(socket, topic)
@@ -172,6 +176,7 @@ defmodule IexcatWeb.VoiceChannelTest do
   end
 
   @tag :groq
+  @tag :tts
   test "rejoin during a turn resyncs state and drops stale audio",
        %{socket: socket, topic: topic} do
     channel = start_talking(socket, topic)
