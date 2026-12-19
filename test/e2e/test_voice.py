@@ -11,6 +11,7 @@ interrupt (echo check).
 import os
 import re
 
+import pytest
 from playwright.sync_api import expect
 
 SPEAK = os.environ.get("IEXCAT_E2E_SPEAK") == "1"
@@ -57,3 +58,28 @@ def test_spoken_turn(page, server, engine):
     assert "turn_start" in sent and "turn_end" in sent
     # The fake mic is silent after the question, so nothing may interrupt.
     assert "interrupt" not in sent
+
+
+# The WAV (3.1 s) starts 3 s after the mic opens, so mute lands before it.
+@pytest.mark.parametrize("mic_delay", [3.0])
+def test_muted_mic_sends_nothing_and_pause_stops(page, server, engine):
+    page.goto(f"{server.base_url}/s/{server.sessions[engine + '_quiet']}")
+    page.wait_for_selector("[data-phx-main].phx-connected")
+
+    page.click("#orb")
+    expect(page.locator("#state-line")).to_contain_text("Listening", timeout=15_000)
+    page.evaluate("window.__sent = []")
+
+    page.click("#mute")
+    expect(page.locator("#mute")).to_have_attribute("aria-pressed", "true")
+    expect(page.locator("#state-line")).to_have_attribute("data-say", "Muted")
+    # The question plays into the muted mic: no turn and no audio may leave.
+    page.wait_for_timeout(8_000)
+    sent = page.evaluate("window.__sent")
+    assert "turn_start" not in sent and "<binary>" not in sent, sent
+
+    page.click("#mute")
+    expect(page.locator("#state-line")).not_to_have_attribute("data-say", "Muted")
+    page.click("#pause")
+    expect(page.locator("#state-line")).to_contain_text("Click the orb to talk")
+    assert "pause" in page.evaluate("window.__sent")

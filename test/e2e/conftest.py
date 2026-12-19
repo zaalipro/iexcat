@@ -43,10 +43,11 @@ key = System.fetch_env!("GROQ_API_KEY")
 :ok = Settings.put(["brain", "model"], "openai/gpt-oss-20b")
 :ok = Settings.put(["mouth", "provider"], "groq")
 {:ok, project} = Projects.create_project("Voice check")
-# One fresh session per browser engine.
-for engine <- ~w(webkit firefox) do
+# Fresh sessions per browser engine: one for the spoken turn, one for the
+# checks that must send nothing.
+for engine <- ~w(webkit firefox), name <- [engine, engine <> "_quiet"] do
   {:ok, session} = Sessions.create_session(project.id)
-  IO.puts("E2E_SESSION_#{engine}=#{session.id}")
+  IO.puts("E2E_SESSION_#{name}=#{session.id}")
 end
 """
 
@@ -233,9 +234,15 @@ RECORDER = """
 
 
 @pytest.fixture
-def page(browser, server):
+def mic_delay():
+    """Seconds between the mic opening and the WAV; a test may parametrize it."""
+    return 1.0
+
+
+@pytest.fixture
+def page(browser, server, mic_delay):
     context = browser.new_context(viewport={"width": 1440, "height": 900})
-    context.add_init_script(fake_mic_script("two_plus_two.wav"))
+    context.add_init_script(fake_mic_script("two_plus_two.wav", mic_delay))
     context.add_init_script(RECORDER)
     page = context.new_page()
     # Shown by pytest when a test fails (or always with -s).
