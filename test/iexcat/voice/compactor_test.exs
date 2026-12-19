@@ -8,12 +8,7 @@ defmodule Iexcat.Voice.CompactorTest do
   alias Iexcat.{Projects, Sessions, Settings}
   alias Iexcat.Voice.Compactor
 
-  @groq %{
-    format: "openai_chat",
-    base_url: "https://api.groq.com/openai/v1",
-    api_key: System.get_env("GROQ_API_KEY"),
-    model: "openai/gpt-oss-120b"
-  }
+  @groq Iexcat.Live.groq_brain()
 
   @conversation [
     {"user", "I'm planning a small launch party for the new skincare line."},

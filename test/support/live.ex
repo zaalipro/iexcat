@@ -29,10 +29,9 @@ defmodule Iexcat.Live do
   end
 
   @doc """
-  Groq Brain config for live session tests. Groq's free tier allows 100
-  requests a day per model, so session tests default to openai/gpt-oss-20b
-  (override with IEXCAT_TEST_BRAIN_MODEL) and leave gpt-oss-120b to the Brain
-  adapter tests.
+  Groq Brain config for live tests. Groq's free tier allows 100 requests a
+  day per model, and a full run makes about 40, so tests default to
+  openai/gpt-oss-20b. Override with IEXCAT_TEST_BRAIN_MODEL.
   """
   def groq_brain do
     %{

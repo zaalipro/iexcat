@@ -8,12 +8,7 @@ defmodule Iexcat.BrainTest do
   alias Iexcat.Brain
   alias Iexcat.Brain.Request
 
-  @groq %{
-    format: "openai_chat",
-    base_url: "https://api.groq.com/openai/v1",
-    api_key: System.get_env("GROQ_API_KEY"),
-    model: "openai/gpt-oss-120b"
-  }
+  @groq Iexcat.Live.groq_brain()
 
   @save_memory %{
     name: "save_memory",
