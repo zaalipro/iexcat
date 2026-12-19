@@ -141,18 +141,20 @@ defmodule IexcatWeb.AppLive do
   end
 
   # A focused textarea isn't patched, so remember what the user saw when they
-  # focused it. Blurring without typing then can't overwrite a change the
-  # assistant made in the meantime.
+  # focused it: a change the assistant made in the meantime is then kept (see
+  # save_file/5).
   def handle_event("focus_" <> kind, %{"value" => seen}, socket) when kind in ~w(notes memory) do
     {:noreply, update(socket, :seen, &Map.put(&1, kind, seen))}
   end
 
   def handle_event("save_notes", %{"value" => notes}, %{assigns: %{project: %{} = p}} = socket) do
-    {:noreply, save_file(socket, "notes", notes, &Projects.write_notes(p, &1))}
+    {:noreply,
+     save_file(socket, "notes", notes, Projects.read_notes(p), &Projects.write_notes(p, &1))}
   end
 
   def handle_event("save_memory", %{"value" => memory}, %{assigns: %{project: %{} = p}} = socket) do
-    {:noreply, save_file(socket, "memory", memory, &Projects.write_memory(p, &1))}
+    {:noreply,
+     save_file(socket, "memory", memory, Projects.read_memory(p), &Projects.write_memory(p, &1))}
   end
 
   def handle_event("toggle_pane", _params, socket) do
@@ -199,24 +201,51 @@ defmodule IexcatWeb.AppLive do
   # Late messages from a project or session we just switched away from.
   def handle_info(_message, socket), do: {:noreply, socket}
 
-  defp save_file(socket, kind, value, write) do
+  # `current` is the file now. When the assistant changed it while the field
+  # was focused: blurring without typing shows its version; lines it appended
+  # (save_memory) are kept after the user's text; any other change is kept
+  # and the user's edit is not saved, with a note saying so.
+  defp save_file(socket, kind, value, current, write) do
     seen = socket.assigns.seen[kind]
     socket = update(socket, :seen, &Map.delete(&1, kind))
     key = String.to_existing_atom(kind)
 
     cond do
-      value == socket.assigns[key] ->
-        socket
+      value == current ->
+        assign(socket, key, current)
 
-      # The assistant changed the file while it was focused: show its version.
       value == seen ->
-        update(socket, :files_rev, &(&1 + 1))
+        socket |> assign(key, current) |> update(:files_rev, &(&1 + 1))
 
-      true ->
+      seen == nil or current == seen ->
         :ok = write.(value)
         assign(socket, key, value)
+
+      String.starts_with?(current, seen) ->
+        added = current |> binary_part(byte_size(seen), byte_size(current) - byte_size(seen))
+        merged = join_lines(value, String.trim_leading(added, "\n"))
+        :ok = write.(merged)
+        socket |> assign(key, merged) |> update(:files_rev, &(&1 + 1))
+
+      true ->
+        socket
+        |> assign(key, current)
+        |> update(:files_rev, &(&1 + 1))
+        |> put_flash(
+          :error,
+          "The assistant changed the #{kind} while you were editing, so your edit wasn't saved."
+        )
     end
   end
+
+  defp join_lines(text, ""), do: text
+
+  defp join_lines(text, more),
+    do:
+      if(text == "" or String.ends_with?(text, "\n"),
+        do: text <> more,
+        else: text <> "\n" <> more
+      )
 
   ## Loading
 

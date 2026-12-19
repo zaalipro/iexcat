@@ -102,6 +102,38 @@ defmodule IexcatWeb.AppLiveTest do
     assert Projects.read_notes(project) == "Mine now.\n"
   end
 
+  test "an edit to Memory keeps the lines the assistant saved while it was focused", %{
+    conn: conn
+  } do
+    {project, session} = project_with_session("TikTok recommendation")
+    :ok = Projects.write_memory(project, "- Posts go out at 7pn\n")
+    {:ok, view, _html} = live(conn, ~p"/s/#{session.id}")
+
+    view |> element("#memory") |> render_focus(%{"value" => "- Posts go out at 7pn\n"})
+    :ok = Projects.append_memory(project, "7pm posts outperform mornings")
+    view |> element("#memory") |> render_blur(%{"value" => "- Posts go out at 7pm"})
+
+    assert Projects.read_memory(project) ==
+             "- Posts go out at 7pm\n- 7pm posts outperform mornings\n"
+
+    assert view |> element("#memory") |> render() =~ "7pm posts outperform mornings"
+  end
+
+  test "an edit to Notes doesn't overwrite notes the assistant rewrote while it was focused",
+       %{conn: conn} do
+    {project, session} = project_with_session("TikTok recommendation")
+    :ok = Projects.write_notes(project, "Be blunt.\n")
+    {:ok, view, _html} = live(conn, ~p"/s/#{session.id}")
+
+    view |> element("#notes") |> render_focus(%{"value" => "Be blunt.\n"})
+    :ok = Projects.write_notes(project, "Be blunt. Post at 7pm.\n")
+    html = view |> element("#notes") |> render_blur(%{"value" => "Be blunt and brief.\n"})
+
+    assert Projects.read_notes(project) == "Be blunt. Post at 7pm.\n"
+    assert html =~ "your edit wasn&#39;t saved"
+    assert view |> element("#notes") |> render() =~ "Post at 7pm."
+  end
+
   test "assistant memory change refreshes the Memory tab", %{conn: conn} do
     {project, session} = project_with_session("TikTok recommendation")
     {:ok, view, _html} = live(conn, ~p"/s/#{session.id}")
