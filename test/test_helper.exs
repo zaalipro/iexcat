@@ -30,6 +30,20 @@ missing =
       [:groq_tts | missing]
   end
 
+# ElevenLabs speech and transcription spend account credits, so tests that
+# use them (:elevenlabs_credits) run only with IEXCAT_TEST_ELEVENLABS_CREDITS=1.
+# :tts tests make the session speak: Groq Orpheus when it works, otherwise
+# ElevenLabs, which needs the same opt-in.
+elevenlabs_credits? =
+  System.get_env("IEXCAT_TEST_ELEVENLABS_CREDITS") == "1" and :elevenlabs not in missing
+
+missing = if elevenlabs_credits?, do: missing, else: [:elevenlabs_credits | missing]
+
+missing =
+  if :groq_tts not in missing or elevenlabs_credits?,
+    do: missing,
+    else: [:tts | missing]
+
 if missing != [] do
   IO.puts(
     "Excluded live tests (missing keys or access): #{Enum.map_join(missing, ", ", &inspect/1)}"

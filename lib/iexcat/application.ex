@@ -17,8 +17,9 @@ defmodule Iexcat.Application do
       {DNSCluster, query: Application.get_env(:iexcat, :dns_cluster_query) || :ignore},
       {Phoenix.PubSub, name: Iexcat.PubSub},
       {Iexcat.RateLimit, clean_period: :timer.minutes(1)},
-      # Start a worker by calling: Iexcat.Worker.start_link(arg)
-      # {Iexcat.Worker, arg},
+      # One process per live voice session, registered by session id.
+      {Registry, keys: :unique, name: Iexcat.Voice.Registry},
+      Iexcat.Voice.SessionSupervisor,
       # Start to serve requests, typically the last entry
       IexcatWeb.Endpoint
     ]

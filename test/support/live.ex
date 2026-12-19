@@ -75,7 +75,9 @@ defmodule Iexcat.Live do
   @doc """
   Mouth settings for live session tests: Groq Orpheus when it works, else
   ElevenLabs Flash with the premade voice Jessica (the free plan can't use
-  library voices). Keep test replies short: ElevenLabs characters are scarce.
+  library voices). Tests that make the mouth speak carry the :tts tag, which
+  test_helper excludes unless Groq speech works or IEXCAT_TEST_ELEVENLABS_CREDITS=1
+  allows spending ElevenLabs characters.
   """
   def test_mouth do
     base = Iexcat.Settings.get()["mouth"]

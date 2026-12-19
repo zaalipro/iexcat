@@ -1,0 +1,228 @@
+defmodule Iexcat.Voice.Ears do
+  @moduledoc """
+  Speech to text for one turn, with the configured Ears.
+
+    * Groq buffers the turn's 16 kHz PCM and transcribes it as one WAV at
+      `finish/1`.
+    * ElevenLabs streams audio over a fresh realtime socket per turn (the
+      socket process stops after an error or close). A small relay process
+      owns it: partials go to `notify` as `{:ears_partial, text}`, and
+      `finish/1` commits and waits up to 10 s for the committed transcript.
+
+  A turn with under 0.3 s of audio, or with no sample louder than about
+  -50 dBFS (digital silence, a muted mic), returns `""` without a request:
+  Whisper turns silence into "Thank you." and similar.
+
+  A turn holds at most 60 s of audio; later audio is dropped and `full?/1`
+  turns true, so a turn whose end never comes can't grow without bound.
+
+  Call `begin/2` at the start of every turn and `finish/1` or `cancel/1` at
+  its end.
+  """
+
+  alias Iexcat.{ProviderError, Settings}
+  alias Iexcat.Audio.Wav
+  alias Iexcat.Providers.{ElevenLabsSTT, Groq}
+
+  @rate 16_000
+  # ElevenLabs refuses a commit with under 0.3 s of audio, and Groq refuses
+  # very short clips, so a shorter turn counts as empty: no request at all.
+  @min_bytes div(@rate * 2 * 3, 10)
+  @max_bytes @rate * 2 * 60
+  @commit_timeout 10_000
+  @default_stt_model "scribe_v2_realtime"
+  # Peak sample level (of 32767) at or below which a turn counts as silent.
+  @silence_peak 100
+
+  @type ears_state :: map()
+
+  @spec begin(map(), pid()) :: ears_state()
+  def begin(%{"ears" => %{"provider" => "elevenlabs"} = ears}, notify) do
+    case Settings.get_secret("elevenlabs") do
+      key when is_binary(key) and key != "" ->
+        model =
+          if String.starts_with?(ears["model"] || "", "scribe"),
+            do: ears["model"],
+            else: @default_stt_model
+
+        opts = %{model: model, language: ears["language"]}
+        owner = self()
+        relay = spawn(fn -> relay_init(owner, key, opts, notify) end)
+        %{provider: :elevenlabs, relay: relay, bytes: 0, loud: false}
+
+      _ ->
+        %{provider: :elevenlabs, error: no_key(:elevenlabs)}
+    end
+  end
+
+  def begin(%{"ears" => ears}, _notify) do
+    %{
+      provider: :groq,
+      model: ears["model"],
+      language: ears["language"],
+      pcm: [],
+      bytes: 0,
+      loud: false
+    }
+  end
+
+  @spec audio(ears_state(), binary()) :: ears_state()
+  def audio(%{bytes: bytes} = state, chunk) when bytes < @max_bytes do
+    chunk = binary_part(chunk, 0, min(byte_size(chunk), @max_bytes - bytes))
+    state = %{state | bytes: bytes + byte_size(chunk), loud: state.loud or loud?(chunk)}
+
+    case state do
+      %{provider: :groq, pcm: pcm} ->
+        %{state | pcm: [pcm, chunk]}
+
+      %{provider: :elevenlabs, relay: relay} ->
+        send(relay, {:audio, chunk})
+        state
+    end
+  end
+
+  def audio(state, _chunk), do: state
+
+  @doc "Whether the turn holds its maximum of 60 s of audio."
+  @spec full?(ears_state()) :: boolean()
+  def full?(%{bytes: bytes}), do: bytes >= @max_bytes
+  def full?(_state), do: false
+
+  @spec finish(ears_state()) :: {:ok, String.t()} | {:error, ProviderError.t()}
+  def finish(%{error: error}), do: {:error, error}
+
+  def finish(%{provider: :groq} = state) do
+    case IO.iodata_to_binary(state.pcm) do
+      pcm when byte_size(pcm) < @min_bytes or not state.loud ->
+        {:ok, ""}
+
+      pcm ->
+        case Settings.get_secret("groq") do
+          key when is_binary(key) and key != "" ->
+            Groq.transcribe(key, Wav.encode(pcm, @rate), state.model, state.language)
+
+          _ ->
+            {:error, no_key(:groq)}
+        end
+    end
+  end
+
+  def finish(%{provider: :elevenlabs, relay: relay, bytes: bytes, loud: loud})
+      when bytes < @min_bytes or not loud do
+    send(relay, :cancel)
+    {:ok, ""}
+  end
+
+  def finish(%{provider: :elevenlabs, relay: relay}) do
+    ref = make_ref()
+    mon = Process.monitor(relay)
+    send(relay, {:finish, self(), ref})
+
+    receive do
+      {^ref, result} ->
+        Process.demonitor(mon, [:flush])
+        result
+
+      {:DOWN, ^mon, :process, _, _} ->
+        {:error, stt_ended()}
+    after
+      @commit_timeout + 1_000 ->
+        Process.demonitor(mon, [:flush])
+        send(relay, :cancel)
+        {:error, timeout()}
+    end
+  end
+
+  @spec cancel(ears_state()) :: :ok
+  def cancel(%{relay: relay}) do
+    send(relay, :cancel)
+    :ok
+  end
+
+  def cancel(_state), do: :ok
+
+  defp loud?(<<sample::signed-little-16, rest::binary>>),
+    do: abs(sample) > @silence_peak or loud?(rest)
+
+  defp loud?(_), do: false
+
+  # The relay monitors its owner (so the owner never sees exit signals) and
+  # traps exits from the socket process it links, recording an unexpected end
+  # as an error. It stops after finish, cancel or the owner's exit.
+  defp relay_init(owner, key, opts, notify) do
+    Process.flag(:trap_exit, true)
+    Process.monitor(owner)
+    {:ok, stt} = ElevenLabsSTT.start_link(key, opts, self())
+    relay(%{owner: owner, stt: stt, notify: notify, error: nil})
+  end
+
+  defp relay(state) do
+    receive do
+      {:stt_partial, text} ->
+        send(state.notify, {:ears_partial, text})
+        relay(state)
+
+      {:audio, chunk} ->
+        if state.stt, do: ElevenLabsSTT.send_audio(state.stt, chunk)
+        relay(state)
+
+      {:stt_error, error} ->
+        relay(%{state | error: state.error || error})
+
+      {:DOWN, _mon, :process, pid, _reason} when pid == state.owner ->
+        if state.stt, do: ElevenLabsSTT.close(state.stt)
+
+      {:EXIT, pid, _reason} when pid == state.stt ->
+        relay(%{state | error: state.error || stt_ended(), stt: nil})
+
+      {:finish, from, ref} ->
+        send(from, {ref, commit(state)})
+        if state.stt, do: ElevenLabsSTT.close(state.stt)
+
+      :cancel ->
+        if state.stt, do: ElevenLabsSTT.close(state.stt)
+
+      _other ->
+        relay(state)
+    end
+  end
+
+  defp commit(%{error: %ProviderError{} = error}), do: {:error, error}
+  defp commit(%{stt: nil}), do: {:error, stt_ended()}
+
+  defp commit(state) do
+    ElevenLabsSTT.commit(state.stt)
+    deadline = System.monotonic_time(:millisecond) + @commit_timeout
+    await_commit(state, deadline)
+  end
+
+  defp await_commit(state, deadline) do
+    left = max(deadline - System.monotonic_time(:millisecond), 0)
+
+    receive do
+      {:stt_committed, text} ->
+        {:ok, String.trim(text)}
+
+      {:stt_partial, text} ->
+        send(state.notify, {:ears_partial, text})
+        await_commit(state, deadline)
+
+      {:stt_error, error} ->
+        {:error, error}
+
+      {:EXIT, pid, _reason} when pid == state.stt ->
+        {:error, stt_ended()}
+    after
+      left -> {:error, timeout()}
+    end
+  end
+
+  defp no_key(provider),
+    do: %ProviderError{provider: provider, kind: :auth, detail: "no key stored"}
+
+  defp stt_ended,
+    do: %ProviderError{provider: :elevenlabs, kind: :network, detail: "speech socket closed"}
+
+  defp timeout,
+    do: %ProviderError{provider: :elevenlabs, kind: :network, detail: "no transcript within 10 s"}
+end
