@@ -33,7 +33,7 @@ It asks for a password and serves `http://localhost:4000` (no Caddy; browsers al
 
 ## Updating
 
-Run the same install command again. It keeps your secrets, password and settings, pulls the newest image and restarts. To change the password from the command line, rerun it with `IEXCAT_PASSWORD` set; you can also change it in Settings.
+Run the same install command again. It keeps your secrets, password and settings, pulls the newest image (or rebuilds from source) and restarts. To change the password from the command line, rerun it with `IEXCAT_PASSWORD` set; you can also change it in Settings.
 
 To try a branch build before it is merged, run the installer from a checkout of that branch and pass its image:
 
@@ -52,7 +52,9 @@ Later runs keep that image until you pass another `--image` (for example `--imag
 
 ## Image
 
-GitHub Actions builds `ghcr.io/zaalipro/iexcat` for `linux/amd64` and `linux/arm64` on every push: `latest` from `main`, a branch tag such as `feat-iexcat-v1` from `feat/*` branches, and `sha-<commit>` for each build. Servers pull the image; they never build it. GitHub creates the package as private on the first push: make it public once (the package's settings on GitHub, "Change visibility") so installs need no login.
+`install.sh` pulls `ghcr.io/zaalipro/iexcat:latest`. When that image can't be pulled (it hasn't been published, or the package is still private), the installer builds iexcat from this repository's `main` branch instead, which takes a few minutes. `./install.sh --build` (or `--local --build`) always builds from source.
+
+The multi-arch image build for GitHub Actions is in [`deploy/github-actions/image.yml`](deploy/github-actions/image.yml). To turn it on, move it to `.github/workflows/image.yml` (GitHub only accepts that change from a token with the `workflow` permission, or from the web editor). It then builds `linux/amd64` and `linux/arm64` on every push: `latest` from `main`, a branch tag such as `feat-iexcat-v1` from `feat/*` branches, and `sha-<commit>` for each build. GitHub creates the package as private on the first push: make it public once (the package's settings on GitHub, "Change visibility") so installs need no login.
 
 ## Development
 

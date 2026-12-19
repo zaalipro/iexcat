@@ -6,17 +6,23 @@
 #
 # Skip the prompts with IEXCAT_PASSWORD, IEXCAT_DOMAIN and IEXCAT_PORT.
 # Use another image with --image <ref> (or IEXCAT_IMAGE), e.g. ghcr.io/zaalipro/iexcat:feat-iexcat-v1.
+# --build builds the image from source instead of pulling it; this also happens
+# automatically when the prebuilt image can't be pulled.
 set -euo pipefail
 
 REPO_RAW="https://raw.githubusercontent.com/zaalipro/iexcat/main"
 DEFAULT_IMAGE="ghcr.io/zaalipro/iexcat:latest"
+SOURCE_IMAGE="iexcat:local"
+SOURCE_GIT="https://github.com/zaalipro/iexcat.git#main"
 MODE=server
+BUILD=""
 IMAGE="${IEXCAT_IMAGE:-}"
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --local) MODE=local ;;
     --image) IMAGE="${2:?--image needs a value}"; shift ;;
+    --build) BUILD=yes ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
   esac
   shift
@@ -130,13 +136,34 @@ case "$PORT" in *[!0-9]* | "") die "The port must be a number." ;; esac
 [ "$MODE" = local ] || [ "$PORT" != 80 ] || die "Port 80 is needed for the certificate. Choose another port."
 
 # 3. Image and password hash (hashed by the image itself; the password travels in the environment).
-# Local mode may use an image that only exists on this machine (e.g. --image iexcat:dev).
-say "Pulling $IMAGE..."
-if [ "$MODE" = server ]; then
-  docker pull "$IMAGE"
-elif ! docker pull "$IMAGE"; then
-  docker image inspect "$IMAGE" >/dev/null 2>&1 || die "Could not pull $IMAGE."
-  say "Using the local image $IMAGE."
+# The prebuilt image is pulled; if it can't be (not published yet, or the package is
+# private), iexcat is built from source. An image that only exists on this machine
+# (e.g. --image iexcat:dev) is used as is.
+build_image() {
+  IMAGE="$SOURCE_IMAGE"
+  say "Building iexcat from source. This takes a few minutes the first time..."
+  if [ -n "$SRC_DIR" ] && [ -f "$SRC_DIR/Dockerfile" ]; then
+    docker build -t "$IMAGE" "$SRC_DIR"
+  else
+    docker build -t "$IMAGE" "$SOURCE_GIT"
+  fi
+}
+# A source build is redone on every rerun (that's how it updates) unless the prebuilt image works now.
+[ "$IMAGE" != "$SOURCE_IMAGE" ] || IMAGE="$DEFAULT_IMAGE"
+if [ -n "$BUILD" ]; then
+  build_image
+else
+  say "Pulling $IMAGE..."
+  if docker pull "$IMAGE"; then
+    :
+  elif [ "$IMAGE" = "$DEFAULT_IMAGE" ]; then
+    say "The prebuilt image isn't available, so iexcat will be built from source."
+    build_image
+  elif docker image inspect "$IMAGE" >/dev/null 2>&1; then
+    say "Using the local image $IMAGE."
+  else
+    die "Could not pull $IMAGE."
+  fi
 fi
 if [ -n "$PASSWORD" ]; then
   PASSWORD_HASH="$(PW="$PASSWORD" SECRET_KEY_BASE="$SECRET_KEY_BASE" IEXCAT_ENCRYPTION_KEY="$ENCRYPTION_KEY" \
@@ -173,7 +200,7 @@ else
 fi
 
 # 5. Start and wait for the health check.
-if [ "$MODE" = server ]; then docker compose pull; fi
+if [ "$MODE" = server ]; then docker compose pull caddy; fi
 docker compose up -d --remove-orphans
 # Caddy doesn't watch its config: on a rerun, restart it if the Caddyfile changed
 # (e.g. back from the self-signed fallback to Let's Encrypt).
