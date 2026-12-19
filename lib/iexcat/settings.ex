@@ -74,7 +74,12 @@ defmodule Iexcat.Settings do
     end
   end
 
-  @doc "The key prefix up to `_`, then `••••`, then the last 4 characters."
+  @doc """
+  The key prefix up to `_`, then `••••`, then the last 4 characters.
+
+  Only a short letters-only vendor prefix (`gsk_`, `sk_`) is shown, so a `_`
+  deep inside a random key body never reveals the start of the key.
+  """
   @spec masked_secret(String.t()) :: String.t() | nil
   def masked_secret(name) do
     case get_secret(name) do
@@ -83,9 +88,9 @@ defmodule Iexcat.Settings do
 
       secret ->
         prefix =
-          case String.split(secret, "_", parts: 2) do
-            [head, _rest] -> head <> "_"
-            _ -> ""
+          case Regex.run(~r/\A[A-Za-z]{1,8}_/, secret) do
+            [head] -> head
+            nil -> ""
           end
 
         prefix <> "••••" <> String.slice(secret, -4, 4)

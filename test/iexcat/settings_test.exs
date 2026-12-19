@@ -15,6 +15,10 @@ defmodule Iexcat.SettingsTest do
     refute raw =~ "gsk_abc"
 
     assert Settings.masked_secret("groq") == "gsk_••••6789"
+
+    # A `_` inside a key body must not reveal the start of the key.
+    assert :ok = Settings.put_secret("brain", "sk-proj-Ab3dE_f9GhwXyz")
+    assert Settings.masked_secret("brain") == "••••wXyz"
   end
 
   test "put deep-merges" do
