@@ -29,6 +29,7 @@ defmodule Iexcat.DataCase do
 
   setup tags do
     Iexcat.DataCase.setup_sandbox(tags)
+    File.rm_rf!(Path.join(Application.fetch_env!(:iexcat, :data_dir), "projects"))
     :ok
   end
 
