@@ -49,6 +49,7 @@ export const Voice = {
     this.ring = []
     this.pending = null
     this.streaming = false
+    this.ignored = false
 
     this.onClick = e => {
       if (e.target.closest("#orb")) this.tap()
@@ -161,7 +162,10 @@ export const Voice = {
       onSpeechStart: () => this.speechStart(),
       onSpeechRealStart: () => this.speechConfirmed(),
       onSpeechEnd: () => this.speechEnd(),
-      onVADMisfire: () => { this.pending = null },
+      onVADMisfire: () => {
+        this.pending = null
+        this.ignored = false
+      },
       ...vadOptions(this.settings),
     })
     if (stale()) return
@@ -243,6 +247,19 @@ export const Voice = {
     if ((state === "idle" || state === "listening") && this.player) this.player.stop()
     this.playful(previous, state)
     this.syncMic()
+    if (previous === "speaking" && state === "listening" && this.ignored) this.restartVad()
+  },
+
+  // Speech ignored while the assistant spoke can run past its last word. The
+  // VAD reports a speech start once per segment, so end that segment: if the
+  // user keeps talking, a new one opens (with its pre-roll) and becomes a turn.
+  restartVad() {
+    this.ignored = false
+    const vad = this.vad
+    if (!vad || !vad.listening) return
+    vad.pause().then(() => {
+      if (this.vad === vad) this.syncMic()
+    })
   },
 
   // Frames flow, and the VAD runs, only in a live, unmuted session.
@@ -284,6 +301,7 @@ export const Voice = {
     if (this.state === "speaking") {
       if (!this.settings.interrupt_by_voice) {
         this.pending = null
+        this.ignored = true
         return
       }
       this.interrupt()
@@ -298,6 +316,7 @@ export const Voice = {
     if (this.streaming && this.channel) this.channel.push("turn_end")
     this.streaming = false
     this.pending = null
+    this.ignored = false
   },
 
   // <<turn::32, idx::16, rate::32, pcm16le::binary>>
