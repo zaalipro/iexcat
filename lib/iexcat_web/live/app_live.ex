@@ -45,6 +45,7 @@ defmodule IexcatWeb.AppLive do
        topics: [],
        seen: %{},
        files_rev: 0,
+       title_rev: 0,
        host: host(socket.host_uri)
      )}
   end
@@ -127,7 +128,7 @@ defmodule IexcatWeb.AppLive do
   def handle_event("rename_session", params, %{assigns: %{session: %{} = session}} = socket) do
     title = String.trim(params["title"] || params["value"] || "")
 
-    with true <- title != session.title,
+    with true <- title not in ["", session.title],
          {:ok, session} <- Sessions.rename_session(session, title) do
       {:noreply,
        assign(socket,
@@ -136,7 +137,9 @@ defmodule IexcatWeb.AppLive do
          page_title: session.title
        )}
     else
-      _unchanged_or_invalid -> {:noreply, socket}
+      # A cleared title keeps the stored one, and the field, which may show
+      # what the user typed, shows it again.
+      _unchanged_or_invalid -> {:noreply, update(socket, :title_rev, &(&1 + 1))}
     end
   end
 
