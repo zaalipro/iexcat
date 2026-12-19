@@ -63,9 +63,10 @@ defmodule Iexcat.Providers.ElevenLabsSTT do
   end
 
   @impl true
+  # The key only opens the socket, so it never sits in the state: a crash
+  # report prints the state.
   def init({key, opts, notify}) do
     state = %{
-      key: key,
       opts: opts,
       notify: notify,
       conn: nil,
@@ -77,11 +78,11 @@ defmodule Iexcat.Providers.ElevenLabsSTT do
       errored?: false
     }
 
-    {:ok, state, {:continue, :connect}}
+    {:ok, state, {:continue, {:connect, key}}}
   end
 
   @impl true
-  def handle_continue(:connect, state) do
+  def handle_continue({:connect, key}, state) do
     params =
       [
         model_id: state.opts.model,
@@ -96,7 +97,7 @@ defmodule Iexcat.Providers.ElevenLabsSTT do
     path = @path <> "?" <> URI.encode_query(params)
 
     with {:ok, conn} <- Mint.HTTP.connect(:https, @host, 443, protocols: [:http1]),
-         {:ok, conn, ref} <- Mint.WebSocket.upgrade(:wss, conn, path, [{"xi-api-key", state.key}]) do
+         {:ok, conn, ref} <- Mint.WebSocket.upgrade(:wss, conn, path, [{"xi-api-key", key}]) do
       {:noreply, %{state | conn: conn, ref: ref}}
     else
       {:error, reason} ->

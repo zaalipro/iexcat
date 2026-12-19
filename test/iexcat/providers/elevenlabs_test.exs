@@ -59,6 +59,17 @@ defmodule Iexcat.Providers.ElevenLabsTest do
     assert Enum.all?(sizes, &(rem(&1, 2) == 0))
   end
 
+  # A crash report prints the process state. The key here is made up, so the
+  # socket is refused before any audio: nothing is spent.
+  test "realtime STT keeps its key out of the process state" do
+    Process.flag(:trap_exit, true)
+    fake = "sk_state_check_#{System.unique_integer([:positive])}"
+    {:ok, stt} = ElevenLabsSTT.start_link(fake, %{model: "scribe_v2_realtime"}, self())
+
+    refute inspect(:sys.get_state(stt), limit: :infinity, printable_limit: :infinity) =~ fake
+    assert_receive {:stt_error, %{provider: :elevenlabs}}, 15_000
+  end
+
   @tag :elevenlabs_credits
   test "realtime STT commits a transcript" do
     {:ok, %{pcm: pcm, rate: 16_000}} = Wav.decode(File.read!(@speech))
