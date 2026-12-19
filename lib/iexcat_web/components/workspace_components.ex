@@ -90,6 +90,7 @@ defmodule IexcatWeb.WorkspaceComponents do
 
   attr :project, :any, required: true
   attr :session, :any, required: true
+  attr :title_rev, :integer, default: 0
 
   def phone_top(assigns) do
     ~H"""
@@ -104,7 +105,19 @@ defmodule IexcatWeb.WorkspaceComponents do
           {if @project, do: @project.name, else: "iexcat"}
           <.glyph name="chevron" />
         </button>
-        <div :if={@session} class="sess-name">{@session.title}</div>
+        <form :if={@session} id="rename-session-phone" phx-submit="rename_session">
+          <input
+            id="session-title-phone"
+            class="sess-name"
+            name="title"
+            value={@session.title}
+            data-rev={@title_rev}
+            phx-blur="rename_session"
+            aria-label="Session title"
+            autocomplete="off"
+            maxlength="200"
+          />
+        </form>
       </div>
       <div :if={@session} class="p-icons">
         <button

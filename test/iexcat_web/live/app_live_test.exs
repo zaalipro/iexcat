@@ -95,6 +95,20 @@ defmodule IexcatWeb.AppLiveTest do
     assert direction.() == nil
   end
 
+  test "a session renames from either title field, and a cleared title keeps the old one", %{
+    conn: conn
+  } do
+    {_project, session} = project_with_session("TikTok recommendation")
+    {:ok, view, _html} = live(conn, ~p"/s/#{session.id}")
+
+    view |> element("#session-title-phone") |> render_blur(%{"value" => "Posting schedule"})
+    assert Sessions.get_session!(session.id).title == "Posting schedule"
+
+    view |> element("#session-title") |> render_blur(%{"value" => "  "})
+    assert Sessions.get_session!(session.id).title == "Posting schedule"
+    assert has_element?(view, "#session-title[value='Posting schedule'][data-rev='1']")
+  end
+
   test "editing notes writes AGENTS.md", %{conn: conn} do
     {project, session} = project_with_session("TikTok recommendation")
     {:ok, view, _html} = live(conn, ~p"/s/#{session.id}")
