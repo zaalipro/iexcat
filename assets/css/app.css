@@ -110,6 +110,10 @@ button { cursor: pointer }
 .state { color: var(--muted); height: 24px; transition: opacity .22s }
 .caption { color: var(--faint); font-size: 14px; max-width: 44ch; text-align: center; min-height: 46px; margin-top: 8px }
 .caption.you { color: var(--muted) }
+/* The voice hook's own line (errors, the echo hint) and its state line override. */
+.voice-note { color: var(--muted); font-size: 13px; max-width: 44ch; text-align: center; min-height: 18px; margin-top: 4px }
+.state[data-say] { position: relative; color: transparent }
+.state[data-say]::after { content: attr(data-say); position: absolute; left: 50%; top: 0; transform: translateX(-50%); white-space: nowrap; color: var(--muted) }
 .direction { color: var(--muted) }
 .direction:hover { color: var(--text) }
 .mem-toast { position: absolute; left: 50%; top: 84px; transform: translate(-50%, -12px); opacity: 0; display: flex; align-items: center; gap: 8px; max-width: calc(100% - 32px); background: var(--raise); border: 1px solid var(--line-hi); border-radius: 999px; padding: 8px 14px; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: opacity .3s, transform .3s var(--ease); pointer-events: none; z-index: 3 }

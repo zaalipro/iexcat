@@ -8,7 +8,8 @@ ARG DEBIAN_VERSION=trixie-20261123-slim
 ARG BUILDER_IMAGE="docker.io/hexpm/elixir:${ELIXIR_VERSION}-erlang-${OTP_VERSION}-debian-${DEBIAN_VERSION}"
 ARG RUNNER_IMAGE="docker.io/debian:${DEBIAN_VERSION}"
 
-# 1. VAD npm packages (vad-web, onnxruntime-web); `mix assets.deploy` copies them to priv/static/vad.
+# 1. VAD npm packages (vad-web, onnxruntime-web): esbuild bundles their JS into app.js and
+# `mix assets.deploy` copies the model and ONNX runtime files to priv/static/vad.
 # The files are platform-independent, so npm runs natively instead of under QEMU.
 FROM --platform=$BUILDPLATFORM docker.io/node:22-slim AS assets
 WORKDIR /assets

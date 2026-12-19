@@ -110,19 +110,19 @@ defmodule Iexcat.MixProject do
     end
   end
 
-  # Silero VAD (vad-web) and its ONNX runtime, served from /vad/.
+  # The files MicVAD (model v5) fetches at runtime from /vad/, as seen in the
+  # WebKit and Firefox network logs. Its JavaScript is bundled into app.js.
   defp copy_vad_files(_args) do
     dest = "priv/static/vad"
+    File.rm_rf!(dest)
     File.mkdir_p!(dest)
 
     vad = "assets/node_modules/@ricky0123/vad-web/dist"
     ort = "assets/node_modules/onnxruntime-web/dist"
 
     files =
-      Enum.map(
-        ~w(bundle.min.js vad.worklet.bundle.min.js silero_vad_v5.onnx silero_vad_legacy.onnx),
-        &Path.join(vad, &1)
-      ) ++ Path.wildcard(Path.join(ort, "*.{wasm,mjs}"))
+      Enum.map(~w(vad.worklet.bundle.min.js silero_vad_v5.onnx), &Path.join(vad, &1)) ++
+        Enum.map(~w(ort-wasm-simd-threaded.mjs ort-wasm-simd-threaded.wasm), &Path.join(ort, &1))
 
     for file <- files do
       File.exists?(file) || Mix.raise("Missing #{file}. Run `npm ci` in assets/ first.")
