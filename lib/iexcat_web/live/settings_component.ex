@@ -106,6 +106,7 @@ defmodule IexcatWeb.SettingsComponent do
        key_status: %{"groq" => nil, "elevenlabs" => nil},
        groq_models: nil,
        el_models: nil,
+       el_tier: nil,
        voices: nil,
        voices_error: nil,
        voice_tab: :mine,
@@ -295,7 +296,7 @@ defmodule IexcatWeb.SettingsComponent do
     {:noreply,
      socket
      |> put_status("elevenlabs", {:ok, text})
-     |> assign(el_models: models, voices: voices, voices_error: nil)}
+     |> assign(el_models: models, el_tier: user.tier, voices: voices, voices_error: nil)}
   end
 
   def handle_async(name, {:ok, {:error, %ProviderError{} = e}}, socket)
@@ -714,6 +715,17 @@ defmodule IexcatWeb.SettingsComponent do
   end
 
   defp voice_line(%{description: d}), do: d || ""
+
+  # The free plan can't use shared library voices through the API (402
+  # payment_required), even after they are added to the account.
+  @library_categories ~w(professional high_quality famous)
+  @paid_line "Needs a paid ElevenLabs plan"
+
+  defp voice_line(voice, tier, library? \\ false) do
+    if tier == "free" and (library? or voice[:category] in @library_categories),
+      do: @paid_line,
+      else: voice_line(voice)
+  end
 
   defp premade_hint(voices, voice_id) do
     case voices && Enum.find(voices, &(&1.id == voice_id)) do
@@ -1175,7 +1187,9 @@ defmodule IexcatWeb.SettingsComponent do
                               phx-value-id={v.id}
                               phx-target={@myself}
                             >
-                              <span><b>{v.name}</b><small>{voice_line(v)}</small></span>
+                              <span>
+                                <b>{v.name}</b><small>{voice_line(v, @el_tier, true)}</small>
+                              </span>
                               <span class="tick">Add and use</span>
                             </button>
                           </div>
@@ -1205,7 +1219,7 @@ defmodule IexcatWeb.SettingsComponent do
                           phx-target={@myself}
                           aria-pressed={to_string(v.id == @mouth["voice_id"])}
                         >
-                          <span><b>{v.name}</b><small>{voice_line(v)}</small></span>
+                          <span><b>{v.name}</b><small>{voice_line(v, @el_tier)}</small></span>
                           <span class="tick">Selected</span>
                         </button>
                       </div>

@@ -91,6 +91,16 @@ defmodule IexcatWeb.SettingsTest do
 
     assert Settings.get()["mouth"]["voice_id"] == jessica.id
     assert Settings.get()["mouth"]["voice_name"] == "Jessica"
+
+    # The free plan refuses shared library voices through the API.
+    {:ok, %{tier: tier}} = ElevenLabs.user_info(key)
+    paid = "Needs a paid ElevenLabs plan"
+    refute view |> element("#voice-#{jessica.id} small") |> render() =~ paid
+
+    for v <- voices, v.category in ~w(professional high_quality famous) do
+      line = view |> element("#voice-#{v.id} small") |> render()
+      if tier == "free", do: assert(line =~ paid), else: refute(line =~ paid)
+    end
   end
 
   @tag :groq
