@@ -39,7 +39,7 @@ defmodule IexcatWeb.AppLive do
        toast: nil,
        voice_token: Phoenix.Token.sign(IexcatWeb.Endpoint, "voice", %{gen: Auth.generation()}),
        voice_settings: "{}",
-       has_keys: false,
+       direction: nil,
        adding_project: false,
        project_form: project_form(),
        topics: [],
@@ -252,10 +252,30 @@ defmodule IexcatWeb.AppLive do
   defp refresh_shell(socket) do
     assign(socket,
       projects: Projects.list_projects(),
-      has_keys: Settings.get_secret("groq") != nil or Settings.get_secret("elevenlabs") != nil,
+      direction: direction(Settings.get()),
       voice_settings: voice_settings()
     )
   end
+
+  # The first setting a turn still needs, as a direction on the talk screen.
+  defp direction(%{"ears" => ears, "brain" => brain, "mouth" => mouth}) do
+    cond do
+      Settings.get_secret(ears["provider"]) == nil ->
+        "Add #{provider_key(ears["provider"])} key in Settings to start talking."
+
+      (brain["base_url"] || "") == "" or (brain["model"] || "") == "" ->
+        "Choose a Brain endpoint and model in Settings to start talking."
+
+      Settings.get_secret(mouth["provider"]) == nil ->
+        "Add #{provider_key(mouth["provider"])} key in Settings so replies can be spoken."
+
+      true ->
+        nil
+    end
+  end
+
+  defp provider_key("groq"), do: "a Groq"
+  defp provider_key("elevenlabs"), do: "an ElevenLabs"
 
   # What the browser voice client (assets/js/voice_hook.js) reads from data-settings.
   defp voice_settings do

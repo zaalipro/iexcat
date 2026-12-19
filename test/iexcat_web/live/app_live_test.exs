@@ -3,7 +3,7 @@ defmodule IexcatWeb.AppLiveTest do
 
   import Phoenix.LiveViewTest
 
-  alias Iexcat.{Auth, Projects, Sessions}
+  alias Iexcat.{Auth, Projects, Sessions, Settings}
 
   setup %{conn: conn} do
     {:ok, conn: init_test_session(conn, auth_gen: Auth.generation())}
@@ -72,6 +72,27 @@ defmodule IexcatWeb.AppLiveTest do
     assert [newest | _] = Sessions.list_sessions(tiktok.id)
     assert newest.title == "New session"
     assert_patch(view, ~p"/s/#{newest.id}")
+  end
+
+  test "the talk screen directs to the first setting a turn still needs", %{conn: conn} do
+    {_project, session} = project_with_session("TikTok recommendation")
+
+    direction = fn ->
+      {:ok, view, _html} = live(conn, ~p"/s/#{session.id}")
+      if has_element?(view, "#key-direction"), do: view |> element("#key-direction") |> render()
+    end
+
+    assert direction.() =~ "Add a Groq key in Settings to start talking."
+
+    :ok = Settings.put_secret("groq", "gsk_direction_test")
+    assert direction.() =~ "Choose a Brain endpoint and model in Settings to start talking."
+
+    :ok = Settings.put(["brain", "base_url"], "https://api.groq.com/openai/v1")
+    :ok = Settings.put(["brain", "model"], "qwen/qwen3.8-27b")
+    assert direction.() =~ "Add an ElevenLabs key in Settings so replies can be spoken."
+
+    :ok = Settings.put(["mouth", "provider"], "groq")
+    assert direction.() == nil
   end
 
   test "editing notes writes AGENTS.md", %{conn: conn} do
