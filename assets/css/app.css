@@ -209,6 +209,7 @@ button { cursor: pointer }
 .settings-panel .v-search { padding: 10px; border-bottom: 1px solid var(--line) }
 .settings-panel .v-search input { display: block; width: 100%; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; font-size: 14px }
 .settings-panel .v-search input:focus { outline: none; border-color: var(--line-hi) }
+.settings-panel .v-search input:focus-visible { outline: 2px solid var(--ember); outline-offset: 1px }
 .settings-panel .v-list { max-height: 248px; overflow: auto }
 .settings-panel .v { display: grid; grid-template-columns: 36px 1fr; gap: 10px; align-items: center; padding: 9px 12px; border-bottom: 1px solid var(--line) }
 .settings-panel .v:last-child { border-bottom: 0 }
