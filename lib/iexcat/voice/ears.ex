@@ -2,8 +2,8 @@ defmodule Iexcat.Voice.Ears do
   @moduledoc """
   Speech to text for one turn, with the configured Ears.
 
-    * Groq buffers the turn's 16 kHz PCM and transcribes it as one WAV at
-      `finish/1`.
+    * Groq and Cohere buffer the turn's 16 kHz PCM and transcribe it as one
+      WAV at `finish/1`.
     * ElevenLabs streams audio over a fresh realtime socket per turn (the
       socket process stops after an error or close). A small relay process
       owns it: partials go to `notify` as `{:ears_partial, text}`, and
@@ -13,12 +13,17 @@ defmodule Iexcat.Voice.Ears do
   -50 dBFS (digital silence, a muted mic), returns `""` without a request:
   Whisper turns silence into "Thank you." and similar.
 
-  Each provider's keys are tried in turn (`Iexcat.Keys`): Groq per upload,
-  ElevenLabs when the socket opens, before it takes any audio. Audio sent
-  meanwhile waits in the relay's mailbox.
+  Each provider's keys are tried in turn (`Iexcat.Keys`): Groq and Cohere per
+  upload, ElevenLabs when the socket opens, before it takes any audio. Audio
+  sent meanwhile waits in the relay's mailbox.
+
+  Cohere asks for `auto` when no language is set; a language it can't
+  transcribe fails the turn without a request.
 
   A turn holds at most 60 s of audio; later audio is dropped and `full?/1`
   turns true, so a turn whose end never comes can't grow without bound.
+  `finish_joined/2` transcribes a Groq or Cohere turn joined after earlier
+  audio of the same user turn, under the same 60 s cap.
 
   Call `begin/2` at the start of every turn and `finish/1` or `cancel/1` at
   its end.
@@ -26,7 +31,7 @@ defmodule Iexcat.Voice.Ears do
 
   alias Iexcat.{Keys, ProviderError, Settings}
   alias Iexcat.Audio.Wav
-  alias Iexcat.Providers.{ElevenLabsSTT, Groq}
+  alias Iexcat.Providers.{Cohere, ElevenLabsSTT, Groq}
 
   @rate 16_000
   # ElevenLabs refuses a commit with under 0.3 s of audio, and Groq refuses
@@ -35,6 +40,7 @@ defmodule Iexcat.Voice.Ears do
   @max_bytes @rate * 2 * 60
   @commit_timeout 10_000
   @default_stt_model "scribe_v2_realtime"
+  @default_cohere_model "cohere-transcribe-2.0"
   @connect_timeout 10_000
   # Peak sample level (of 32767) at or below which a turn counts as silent.
   @silence_peak 100
@@ -60,6 +66,15 @@ defmodule Iexcat.Voice.Ears do
     end
   end
 
+  def begin(%{"ears" => %{"provider" => "cohere"} = ears}, _notify) do
+    model =
+      if String.starts_with?(ears["model"] || "", "cohere-transcribe-2.0"),
+        do: ears["model"],
+        else: @default_cohere_model
+
+    %{provider: :cohere, model: model, language: ears["language"], pcm: [], bytes: 0, loud: false}
+  end
+
   def begin(%{"ears" => ears}, _notify) do
     %{
       provider: :groq,
@@ -77,10 +92,10 @@ defmodule Iexcat.Voice.Ears do
     state = %{state | bytes: bytes + byte_size(chunk), loud: state.loud or loud?(chunk)}
 
     case state do
-      %{provider: :groq, pcm: pcm} ->
+      %{pcm: pcm} ->
         %{state | pcm: [pcm, chunk]}
 
-      %{provider: :elevenlabs, relay: relay} ->
+      %{relay: relay} ->
         send(relay, {:audio, chunk})
         state
     end
@@ -96,17 +111,10 @@ defmodule Iexcat.Voice.Ears do
   @spec finish(ears_state()) :: {:ok, String.t()} | {:error, ProviderError.t()}
   def finish(%{error: error}), do: {:error, error}
 
-  def finish(%{provider: :groq} = state) do
+  def finish(%{provider: provider} = state) when provider in [:groq, :cohere] do
     case IO.iodata_to_binary(state.pcm) do
-      pcm when byte_size(pcm) < @min_bytes or not state.loud ->
-        {:ok, ""}
-
-      pcm ->
-        wav = Wav.encode(pcm, @rate)
-
-        Keys.with_rotation("groq", Settings.keys("groq"), fn key ->
-          Groq.transcribe(key, wav, state.model, state.language)
-        end)
+      pcm when byte_size(pcm) < @min_bytes or not state.loud -> {:ok, ""}
+      pcm -> transcribe(state, Wav.encode(pcm, @rate))
     end
   end
 
@@ -134,6 +142,46 @@ defmodule Iexcat.Voice.Ears do
         send(relay, :cancel)
         {:error, timeout()}
     end
+  end
+
+  @doc """
+  Transcribes a Groq or Cohere turn's audio joined after `prior`, earlier
+  audio of the same user turn, as one WAV. Joined audio over 60 s returns
+  `:too_long` without a request. It only improves words the caller already
+  has, so a rate limit is not waited out.
+  """
+  @spec finish_joined(ears_state(), binary()) ::
+          {:ok, String.t()} | {:error, ProviderError.t()} | :too_long
+  def finish_joined(%{pcm: pcm} = state, prior) do
+    case IO.iodata_to_binary([prior, pcm]) do
+      joined when byte_size(joined) > @max_bytes -> :too_long
+      joined -> transcribe(state, Wav.encode(joined, @rate), max_wait_ms: 0)
+    end
+  end
+
+  @doc "The turn's audio so far, or nil when the provider keeps none (ElevenLabs)."
+  @spec pcm(ears_state()) :: binary() | nil
+  def pcm(%{pcm: pcm}), do: IO.iodata_to_binary(pcm)
+  def pcm(_state), do: nil
+
+  defp transcribe(state, wav, opts \\ [])
+
+  defp transcribe(%{provider: :groq} = state, wav, opts) do
+    Keys.with_rotation(
+      "groq",
+      Settings.keys("groq"),
+      fn key -> Groq.transcribe(key, wav, state.model, state.language) end,
+      opts
+    )
+  end
+
+  defp transcribe(%{provider: :cohere} = state, wav, opts) do
+    Keys.with_rotation(
+      "cohere",
+      Settings.keys("cohere"),
+      fn key -> Cohere.transcribe(key, wav, state.model, state.language) end,
+      opts
+    )
   end
 
   @spec cancel(ears_state()) :: :ok

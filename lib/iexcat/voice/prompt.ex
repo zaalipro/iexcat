@@ -3,7 +3,8 @@ defmodule Iexcat.Voice.Prompt do
   The Brain's system prompt and message history for a session.
 
   The system prompt is, in order: the base prompt, the project's notes, its
-  memory and, once the session has been compacted, the summary.
+  memory and, once the session has been compacted, the summary. The base
+  prompt only asks for tool calls when the request carries the tools.
   """
 
   alias Iexcat.Projects
@@ -13,22 +14,37 @@ defmodule Iexcat.Voice.Prompt do
   @voice """
   You are iexcat, a voice assistant. Everything you write is spoken aloud.
   Answer in short, natural spoken sentences. Don't use markdown, lists, headings, code blocks or emoji unless the user asks for them.
+  The user's words come from speech recognition, so some may be misheard or not meant for you.
   """
   @text "You are iexcat, a conversational assistant. Reply in clear, concise text.\n"
   @base """
-  When the user asks you to remember something, or states a lasting preference or fact about the project, call save_memory with one short line.
+  When the user asks you to save or remember something, call save_memory in that same reply, before you say anything else. Pass the clearest one-line reading of what they want kept, and leave out words that look misheard or unrelated. Then tell them in one short sentence exactly what you saved.
+  If you just asked what to save, their next answer is the thing to save.
+  Don't save anything when no clear fact is left to keep, for example when the answer is only "thank you", or when they change their mind. If nothing clear is left, ask once what to save.
+  Each save_memory call adds a line, and you can't change or remove lines. To correct one, save the corrected line and tell them the old one can be edited or deleted in the Memory tab.
+  Without such a request, call save_memory only when the user states a lasting preference or fact about the project, never for greetings, small talk or questions.
   Call update_notes only when the user asks you to change the project notes, and pass the complete new notes.
+  """
+  # Without tools, a prompt that asks for tool calls makes the model claim a
+  # save that never happens.
+  @no_tools """
+  Memory saving is turned off, so you can't save memories or change the project notes. If the user asks you to, tell them it is off and can be turned on in Settings.
   """
 
   @interrupted " [interrupted by the user]"
 
-  @spec system(Iexcat.Projects.Project.t(), Iexcat.Sessions.Session.t(), :voice | :text) ::
-          String.t()
-  def system(project, session, mode \\ :voice) do
+  @spec system(
+          Iexcat.Projects.Project.t(),
+          Iexcat.Sessions.Session.t(),
+          :voice | :text,
+          boolean()
+        ) :: String.t()
+  def system(project, session, mode \\ :voice, tools? \\ true) do
     intro = if mode == :text, do: @text, else: @voice
+    rules = if tools?, do: @base, else: @no_tools
 
     [
-      String.trim(intro <> @base),
+      String.trim(intro <> rules),
       "## Project notes (AGENTS.md)\n" <> String.trim(Projects.read_notes(project)),
       "## Memory (MEMORY.md)\n" <> String.trim(Projects.read_memory(project)),
       if(present?(session.summary),

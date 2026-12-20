@@ -16,28 +16,33 @@ defmodule IexcatWeb.SettingsComponent do
   use IexcatWeb, :live_component
 
   alias Iexcat.{Auth, Brain, Catalog, Keys, ProviderError, Settings}
-  alias Iexcat.Providers.{ElevenLabs, Groq}
+  alias Iexcat.Providers.{Cohere, ElevenLabs, Groq}
 
-  @key_names ~w(groq elevenlabs brain)
+  @key_names ~w(groq elevenlabs cohere brain)
   @max_backups 5
   @custom "__custom__"
 
-  @ears_providers [{"groq", "Groq"}, {"elevenlabs", "ElevenLabs"}]
+  @ears_providers [{"groq", "Groq"}, {"elevenlabs", "ElevenLabs"}, {"cohere", "Cohere"}]
   @ears_labels %{
     "whisper-large-v3-turbo" => "whisper-large-v3-turbo (fast, recommended)",
     "whisper-large-v3" => "whisper-large-v3 (most accurate)",
     "scribe_v3_live" => "scribe_v3_live (real-time)",
-    "scribe_v2_realtime" => "scribe_v2_realtime (real-time)"
+    "scribe_v2_realtime" => "scribe_v2_realtime (real-time)",
+    "cohere-transcribe-2.0" => "cohere-transcribe-2.0 (most accurate, recommended)",
+    "cohere-transcribe-2.0-nano" => "cohere-transcribe-2.0-nano (smaller, faster)"
   }
   @ears_defaults %{
     "groq" => ~w(whisper-large-v3-turbo whisper-large-v3),
-    "elevenlabs" => ~w(scribe_v3_live scribe_v2_realtime)
+    "elevenlabs" => ~w(scribe_v3_live scribe_v2_realtime),
+    "cohere" => ~w(cohere-transcribe-2.0 cohere-transcribe-2.0-nano)
   }
   @ears_hints %{
     "groq" =>
       "Sends each turn as one upload once you stop talking. Groq bills at least 10 seconds per request.",
     "elevenlabs" =>
-      "Streams while you talk, so captions show live. The end of your turn is still decided on your device."
+      "Streams while you talk, so captions show live. The end of your turn is still decided on your device.",
+    "cohere" =>
+      "Sends each turn as one upload once you stop talking. Cohere can't transcribe Georgian or Russian. A trial key allows 20 turns a minute and 1,000 a month."
   }
   @languages [
     {"", "Detect automatically"},
@@ -104,7 +109,7 @@ defmodule IexcatWeb.SettingsComponent do
      assign(socket,
        loaded: false,
        masked: masked(),
-       key_status: %{"groq" => nil, "elevenlabs" => nil},
+       key_status: %{"groq" => nil, "elevenlabs" => nil, "cohere" => nil},
        backup_status: Map.new(@key_names, &{&1, []}),
        key_notes: %{},
        groq_models: nil,
@@ -148,6 +153,7 @@ defmodule IexcatWeb.SettingsComponent do
        |> refresh_backups()
        |> check_key("groq")
        |> check_key("elevenlabs")
+       |> check_key("cohere")
        |> load_brain_models()
        |> check_groq_mouth()}
     end
@@ -346,6 +352,9 @@ defmodule IexcatWeb.SettingsComponent do
      end}
   end
 
+  def handle_async(:cohere, {:ok, %{main: main, backups: backups}}, socket),
+    do: {:noreply, put_checks(socket, "cohere", main, backups, &cohere_line/1)}
+
   def handle_async(:brain_models, {:ok, {result, backups}}, socket) do
     socket = put_checks(socket, "brain", nil, backups, &groq_line/1)
 
@@ -422,11 +431,20 @@ defmodule IexcatWeb.SettingsComponent do
 
     {:noreply,
      case name do
-       name when name in [:groq, :elevenlabs] -> check_failed(socket, to_string(name), line)
-       :brain_test -> assign(socket, brain_test: {:err, line})
-       :groq_mouth -> assign(socket, groq_speech: {:err, line})
-       :brain_models -> assign(socket, brain_models: nil, brain_models_error: line)
-       _other -> assign(socket, voice_note: {:err, line})
+       name when name in [:groq, :elevenlabs, :cohere] ->
+         check_failed(socket, to_string(name), line)
+
+       :brain_test ->
+         assign(socket, brain_test: {:err, line})
+
+       :groq_mouth ->
+         assign(socket, groq_speech: {:err, line})
+
+       :brain_models ->
+         assign(socket, brain_models: nil, brain_models_error: line)
+
+       _other ->
+         assign(socket, voice_note: {:err, line})
      end}
   end
 
@@ -445,17 +463,25 @@ defmodule IexcatWeb.SettingsComponent do
     end
   end
 
+  # No catch-all: a provider missing here crashes into the :exit clause
+  # instead of sending its key to another provider.
   defp check_all(name) do
-    check = if name == "groq", do: &Catalog.groq_models/1, else: &Catalog.elevenlabs_user/1
+    check =
+      case name do
+        "groq" -> &Catalog.groq_models/1
+        "elevenlabs" -> &Catalog.elevenlabs_user/1
+        "cohere" -> &Catalog.cohere_check/1
+      end
+
     main = Settings.get_secret(name)
     backups = Settings.backup_keys(name)
     checks = %{main: main && check.(main), backups: Enum.map(backups, check)}
 
-    if name == "groq" do
-      checks
-    else
+    if name == "elevenlabs" do
       results = Enum.zip([main | backups], [checks.main | checks.backups])
       Map.put(checks, :lists, elevenlabs_lists(results))
+    else
+      checks
     end
   end
 
@@ -558,7 +584,7 @@ defmodule IexcatWeb.SettingsComponent do
         [
           {["ears", "provider"], provider},
           {["ears", "model"], hd(@ears_defaults[provider])}
-        ]
+        ] ++ language_reset(provider, ears["language"])
 
       is_binary(model) and model != ears["model"] and ears_model?(ears["provider"], model) ->
         [{["ears", "model"], model}]
@@ -568,7 +594,14 @@ defmodule IexcatWeb.SettingsComponent do
     end
   end
 
+  # Switching to Cohere drops a language it can't transcribe ("Detect automatically").
+  defp language_reset("cohere", language),
+    do: if(Cohere.supported_language?(language), do: [], else: [{["ears", "language"], nil}])
+
+  defp language_reset(_provider, _language), do: []
+
   defp ears_model?("groq", model), do: String.contains?(model, "whisper")
+  defp ears_model?("cohere", model), do: model in @ears_defaults["cohere"]
   defp ears_model?(_elevenlabs, model), do: String.starts_with?(model, "scribe")
 
   # The model select has "Type a model ID…", which reveals a text field.
@@ -760,6 +793,8 @@ defmodule IexcatWeb.SettingsComponent do
     do:
       "Works. #{String.capitalize(user.tier)} plan, #{delimit(user.chars_left)} characters left this month."
 
+  defp cohere_line({:ok, :valid}), do: "Works. Used for Ears only."
+
   # Masked backups, and which backup (by index) is the key in use, when it
   # isn't the main key.
   defp refresh_backups(socket) do
@@ -818,6 +853,16 @@ defmodule IexcatWeb.SettingsComponent do
     |> Enum.map(&{&1, Map.get(@ears_labels, &1, &1)})
     |> with_current(settings["ears"]["model"])
   end
+
+  # Cohere Transcribe has no Georgian or Russian. A stored language it can't
+  # take stays listed, so the select never shows something else.
+  defp ears_languages(%{"provider" => "cohere"} = ears) do
+    for {code, _} = option <- @languages,
+        Cohere.supported_language?(code) or code == ears["language"],
+        do: option
+  end
+
+  defp ears_languages(_ears), do: @languages
 
   defp el_model_options(models, current) do
     known = Enum.map(@el_models, &elem(&1, 0))
@@ -1112,7 +1157,7 @@ defmodule IexcatWeb.SettingsComponent do
         mouth_providers: @mouth_providers,
         formats: @formats,
         efforts: @efforts,
-        languages: @languages,
+        languages: ears_languages(s["ears"]),
         custom: @custom,
         playful_hint:
           ~s|Rotates lines from your first video ("let him cook…", "done bestie") instead of "Thinking".|
@@ -1135,10 +1180,12 @@ defmodule IexcatWeb.SettingsComponent do
             <h3>Provider keys</h3>
           </div>
           <p class="d">
-            Keys are encrypted on your server and shared across signed-in devices. Ears and Mouth share these keys. The Brain has its own key below. If a key is rejected or runs out, the next one is tried.
+            Keys are encrypted on your server and shared across signed-in devices. Ears and Mouth share these keys; Cohere only does Ears, since it has no text to speech. The Brain has its own key below. If a key is rejected or runs out, the next one is tried.
           </p>
           <div
-            :for={{name, label} <- [{"groq", "Groq"}, {"elevenlabs", "ElevenLabs"}]}
+            :for={
+              {name, label} <- [{"groq", "Groq"}, {"elevenlabs", "ElevenLabs"}, {"cohere", "Cohere"}]
+            }
             class="keyrow"
           >
             <b>{label}</b>
@@ -1187,12 +1234,17 @@ defmodule IexcatWeb.SettingsComponent do
             </div>
             <div class="f">
               <label for="ears-language">Language</label>
-              <select class="sel" id="ears-language" name="s[ears][language]">
+              <select
+                class="sel"
+                id="ears-language"
+                name="s[ears][language]"
+                aria-describedby="ears-hint"
+              >
                 <.options options={@languages} selected={@ears["language"] || ""} />
               </select>
             </div>
           </div>
-          <p class="hint">{ears_hint(@ears["provider"])}</p>
+          <p class="hint" id="ears-hint">{ears_hint(@ears["provider"])}</p>
         </form>
 
         <%!-- Turn detection --%>

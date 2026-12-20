@@ -4,8 +4,10 @@ present? = fn vars -> Enum.all?(vars, &(System.get_env(&1) not in [nil, ""])) en
 
 live_tags = [
   groq: ["GROQ_API_KEY"],
+  groq_old: ["GROQ_API_KEY", "GROQ_API_KEY_OLD"],
   groq_responses: ["GROQ_API_KEY"],
   elevenlabs: ["ELEVENLABS_API_KEY"],
+  cohere: ["COHERE_API_KEY"],
   anthropic: ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"],
   responses_live: ["RESPONSES_API_KEY", "RESPONSES_BASE_URL", "RESPONSES_MODEL"]
 ]

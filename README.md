@@ -1,6 +1,6 @@
 # iexcat
 
-A self-hosted voice assistant for one person, written in Elixir and Phoenix. You sign in with a password and talk to it from a phone or laptop browser. Conversations are organised into projects, each with notes (`AGENTS.md`), a memory the assistant keeps (`MEMORY.md`) and sessions you can resume. Speech to text, the LLM and text to speech are chosen in Settings, and you use your own API keys (Groq, ElevenLabs, and any OpenAI- or Anthropic-compatible LLM).
+A self-hosted voice assistant for one person, written in Elixir and Phoenix. You sign in with a password and talk to it from a phone or laptop browser. Conversations are organised into projects, each with notes (`AGENTS.md`), a memory the assistant keeps (`MEMORY.md`) and sessions you can resume. Speech to text, the LLM and text to speech are chosen in Settings, and you use your own API keys (Groq, ElevenLabs, Cohere for speech to text, and any OpenAI- or Anthropic-compatible LLM).
 
 ## Install on a VPS
 
@@ -32,6 +32,8 @@ Provider keys and backups are encrypted in the server's SQLite database. Enter t
 In Settings, paste a provider key and choose **Save**. Use **Add** for each backup (up to five per provider). Leaving a key field or autofilling it does not save or validate its contents. Other settings still save automatically.
 
 If a key is rejected, refused, out of credits, rate limited or still needs a model's terms accepted, the next one takes over, and later requests start from the key that worked. When every key is briefly rate limited (Groq's free tier allows a few thousand tokens a minute), iexcat waits up to 20 seconds and tries again instead of failing the turn. Keys are stored encrypted and only shown masked.
+
+**Cohere** is offered only for Ears (speech to text): it has no text to speech, so Mouth still uses Groq or ElevenLabs. Like Groq, each turn is uploaded once you stop talking. Cohere Transcribe doesn't cover Georgian or Russian, so Settings hides them while Cohere is selected, and switching to Cohere resets either one to Detect automatically. A trial key allows 20 transcriptions a minute and 1,000 a month; past the monthly limit Cohere may report a rate limit, so add a backup key or switch Ears to Groq.
 
 **Settings → Mouth → Check Groq speech** tests the selected Groq voice with a short request, without using ElevenLabs. If Groq requires your organisation to accept [the Orpheus terms](https://console.groq.com/playground?model=canopylabs%2Forpheus-v1-english), follow the link in Settings and check again.
 
@@ -92,10 +94,11 @@ node --experimental-default-type=module --test test/js/*.test.mjs
 
 `mix assets.setup` also runs `npm ci` in `assets/` and copies the browser VAD files into `priv/static/vad/`.
 
-Tests call the real providers, with no mocks. `bin/dev` loads keys from `~/.config/iexcat-dev/keys.env` (`GROQ_API_KEY`, `ELEVENLABS_API_KEY`; optional `GROQ_API_KEY_OLD`, `ANTHROPIC_*`, `RESPONSES_*`). Tests whose key or access is missing are excluded and listed at the start of the run.
+Tests call the real providers, with no mocks. `bin/dev` loads keys from `~/.config/iexcat-dev/keys.env` (`GROQ_API_KEY`, `ELEVENLABS_API_KEY`; optional `GROQ_API_KEY_OLD`, `COHERE_API_KEY`, `ANTHROPIC_*`, `RESPONSES_*`). Tests whose key or access is missing are excluded and listed at the start of the run.
 
 - `IEXCAT_TEST_BRAIN_MODEL` picks the Groq chat model the tests use (default `openai/gpt-oss-20b`). Groq's free tier allows 100 requests a day per model, so switch models when one runs out.
 - Tests that spend ElevenLabs credits (speech and transcription) only run with `IEXCAT_TEST_ELEVENLABS_CREDITS=1`. Tests that make the assistant speak run when Groq speech works, or with that same opt-in.
+- Cohere tests (`:cohere`) need `COHERE_API_KEY` and make four requests with it per run (two key checks, two transcriptions), within a trial key's 20 a minute. Without it, a few tests still reach api.cohere.com with a made-up key, which Cohere rejects at no cost.
 - Browser tests (Playwright for Python, WebKit and Firefox) build and start what they need:
 
 ```sh

@@ -10,12 +10,13 @@ defmodule Iexcat.Voice.Tools do
   @save_memory %{
     name: "save_memory",
     description:
-      "Save a durable fact or preference to the project's memory (MEMORY.md). " <>
-        "Use it when the user asks you to remember something or states a lasting fact about the project.",
+      "Save a fact or preference to the project's memory (MEMORY.md). " <>
+        "Call it in the same reply whenever the user asks you to save or remember something, " <>
+        "or states a lasting fact about the project.",
     parameters: %{
       "type" => "object",
       "properties" => %{
-        "text" => %{"type" => "string", "description" => "The fact to remember, in one line."}
+        "text" => %{"type" => "string", "description" => "What to remember, in one line."}
       },
       "required" => ["text"]
     }
@@ -43,8 +44,9 @@ defmodule Iexcat.Voice.Tools do
   @doc "Runs a tool call. Returns the result for the Brain and the toast for the user."
   @spec run(Iexcat.Projects.Project.t(), String.t(), map()) ::
           {:ok, result :: String.t(), toast :: String.t()} | {:error, String.t()}
-  def run(project, "save_memory", %{"text" => text}) when is_binary(text) do
-    case String.trim(text) do
+  # A model asked to save a number can send it unquoted.
+  def run(project, "save_memory", %{"text" => text}) when is_binary(text) or is_number(text) do
+    case text |> to_string() |> String.trim() do
       "" ->
         {:error, "save_memory needs non-empty text."}
 

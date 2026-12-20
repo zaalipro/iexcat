@@ -13,6 +13,7 @@ defmodule Iexcat.Keys do
   (Groq's free tier limits tokens per minute, so a quick back and forth hits
   it), the call waits that long and tries the keys again, for at most 20
   seconds in all: a short pause beats making the user repeat themselves.
+  A call that has a cheap fallback passes a lower `max_wait_ms`.
 
   The GenServer only owns the table; calls run in the caller.
   """
@@ -39,13 +40,18 @@ defmodule Iexcat.Keys do
   that is not a key problem, and returns that. When every key fails, returns
   the last error, except that a rejected key never hides another key's more
   useful error (a model's terms, running out).
+
+  `max_wait_ms` (default 20 s) caps the rate-limit wait; 0 never waits.
   """
-  @spec with_rotation(String.t(), [String.t()], (String.t() -> result)) :: result
+  @spec with_rotation(String.t(), [String.t()], (String.t() -> result), keyword()) :: result
         when result: term()
-  def with_rotation(name, [], _fun),
+  def with_rotation(name, keys, fun, opts \\ [])
+
+  def with_rotation(name, [], _fun, _opts),
     do: {:error, %ProviderError{provider: provider(name), kind: :auth, detail: "no key stored"}}
 
-  def with_rotation(name, keys, fun), do: attempt(name, keys, fun, @max_wait_ms)
+  def with_rotation(name, keys, fun, opts),
+    do: attempt(name, keys, fun, Keyword.get(opts, :max_wait_ms, @max_wait_ms))
 
   defp attempt(name, keys, fun, budget_ms) do
     case pass(name, keys, fun) do
@@ -130,5 +136,6 @@ defmodule Iexcat.Keys do
 
   defp provider("groq"), do: :groq
   defp provider("elevenlabs"), do: :elevenlabs
+  defp provider("cohere"), do: :cohere
   defp provider("brain"), do: :brain
 end

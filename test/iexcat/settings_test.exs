@@ -75,6 +75,19 @@ defmodule Iexcat.SettingsTest do
     refute raw =~ "Ab3dE"
   end
 
+  test "cohere keys are encrypted, masked and take backups" do
+    assert :ok = Settings.put_secret("cohere", "coTestKeyAbcd1234")
+    assert Settings.get_secret("cohere") == "coTestKeyAbcd1234"
+    assert Settings.masked_secret("cohere") == "••••1234"
+
+    assert :ok = Settings.add_backup_key("cohere", "coTestKeyBackup5678")
+    assert Settings.keys("cohere") == ["coTestKeyAbcd1234", "coTestKeyBackup5678"]
+    assert Settings.masked_backup_keys("cohere") == ["••••5678"]
+
+    %{rows: [[raw]]} = Repo.query!("SELECT secrets FROM settings WHERE id = 1")
+    refute raw =~ "coTestKey"
+  end
+
   test "put deep-merges" do
     Phoenix.PubSub.subscribe(Iexcat.PubSub, "settings")
     assert :ok = Settings.put(["mouth", "speed"], 1.1)

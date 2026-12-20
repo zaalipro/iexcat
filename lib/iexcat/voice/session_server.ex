@@ -15,7 +15,14 @@ defmodule Iexcat.Voice.SessionServer do
 
   Each reply runs in one `Task` tagged with a turn id that only grows.
   Interrupting kills the task and bumps the id, so nothing from the old turn
-  reaches the client. The Mouth runs at most two sentences ahead of what the
+  reaches the client. Speech that starts while a reply is still thinking
+  holds the reply instead: it goes on, but nothing it would play or show
+  reaches the client until the speech is transcribed. Words then cancel it
+  and join the user's turn; a blank turn (noise) lets it go on. With Groq or
+  Cohere Ears, words that join a spoken user message are transcribed once
+  more, joined after its audio, and that transcript replaces the message.
+
+  The Mouth runs at most two sentences ahead of what the
   client confirmed `played`. Only played sentences are saved unless the reply
   is delivered as text. Settings are read when the user starts talking, so changes apply
   from the next turn. Compaction after a reply runs in its own task once the
@@ -62,7 +69,11 @@ defmodule Iexcat.Voice.SessionServer do
     :transcribing,
     :compaction,
     :reply,
+    :held,
     :pending_user,
+    # %{id: message_id, pcm: binary} of the latest voice user message, while
+    # more speech may still join it (Groq and Cohere Ears only).
+    :user_audio,
     :idle_timer,
     deferred: [],
     one_shot: false,
@@ -187,37 +198,27 @@ defmodule Iexcat.Voice.SessionServer do
 
   def handle_info({ref, result}, %{task: %Task{ref: ref}} = s) do
     Process.demonitor(ref, [:flush])
-    s = %{s | task: nil}
-
-    case result do
-      {:ok, usage} ->
-        s = s |> maybe_save_text_reply() |> compact_if_due(usage) |> maybe_finish()
-        {:noreply, s}
-
-      {:error, %ProviderError{} = e} ->
-        {:noreply, s |> report(e) |> finish_failed_reply()}
-    end
+    {:noreply, reply_ended(%{s | task: nil}, result)}
   end
 
   def handle_info({:DOWN, ref, :process, _pid, reason}, %{task: %Task{ref: ref}} = s) do
     Logger.error("Session #{s.session_id}: the reply crashed (#{crash_kind(reason)})")
-
-    s = %{s | task: nil} |> notify({:error, @crashed}) |> finish_failed_reply()
-    {:noreply, s}
+    {:noreply, reply_ended(%{s | task: nil}, :crashed)}
   end
 
   # The user's words are in: reply, then replay what the client sent meanwhile.
-  def handle_info({ref, result}, %{transcribing: %Task{ref: ref}} = s) do
+  # A held reply goes on only if that holds no more speech.
+  def handle_info({ref, {result, heard}}, %{transcribing: %Task{ref: ref}} = s) do
     Process.demonitor(ref, [:flush])
     deferred = Enum.reverse(s.deferred)
-    s = %{s | transcribing: nil, deferred: []} |> transcribed(result)
-    {:noreply, Enum.reduce(deferred, s, &handle_client/2)}
+    s = %{s | transcribing: nil, deferred: []} |> transcribed(result, heard)
+    {:noreply, deferred |> Enum.reduce(s, &handle_client/2) |> maybe_release()}
   end
 
   def handle_info({:DOWN, ref, :process, _pid, reason}, %{transcribing: %Task{ref: ref}} = s) do
     Logger.error("Session #{s.session_id}: transcription crashed (#{crash_kind(reason)})")
-    s = %{s | transcribing: nil, deferred: []} |> notify({:error, @crashed}) |> listen()
-    {:noreply, s}
+    s = %{s | transcribing: nil, deferred: []} |> notify({:error, @crashed})
+    {:noreply, if(is_list(s.held), do: release(s), else: listen(s))}
   end
 
   def handle_info({ref, :ok}, %{compaction: %Task{ref: ref}} = s) do
@@ -281,6 +282,14 @@ defmodule Iexcat.Voice.SessionServer do
   defp client_event(:ptt_start, s), do: s
   defp client_event(:turn_start, %{state: :idle} = s), do: s
   defp client_event(:turn_start, %{one_shot: true} = s), do: s
+
+  defp client_event(:turn_start, %{ears: nil, state: :thinking, reply: %{}, held: nil} = s),
+    do: hold(s)
+
+  # More speech before the held reply may go on: it stays held.
+  defp client_event(:turn_start, %{ears: nil, held: held} = s) when is_list(held),
+    do: s |> listen() |> begin_ears()
+
   defp client_event(:turn_start, %{ears: nil} = s), do: s |> stop_reply() |> begin_ears()
   defp client_event(:turn_start, s), do: s
 
@@ -311,17 +320,90 @@ defmodule Iexcat.Voice.SessionServer do
   # Transcribing can take long (an upload, a rate-limit wait), so it runs in
   # a task: the server stays free for attach and the other calls meanwhile.
   defp end_user_turn(s) do
-    ears = s.ears
-    task = Task.async(fn -> Ears.finish(ears) end)
+    {ears, prior, session_id} = {s.ears, merge_audio(s), s.session_id}
+    task = Task.async(fn -> transcribe_turn(ears, prior, session_id) end)
     %{set_state(s, :thinking) | ears: nil, transcribing: task}
+  end
+
+  # The kept audio of the user message that this turn's words would join.
+  defp merge_audio(s) do
+    target =
+      case s do
+        %{pending_user: %{} = pending} -> pending
+        %{held: held, reply: %{user: user}} when is_list(held) -> user
+        _ -> nil
+      end
+
+    case {target, s.user_audio} do
+      {%{id: id}, %{id: id}} -> s.user_audio
+      _ -> nil
+    end
+  end
+
+  # The turn alone decides blank or words, as the hold needs. Words that join
+  # a message with kept audio are then transcribed once more, joined after
+  # that audio: Whisper does far better with the whole utterance.
+  defp transcribe_turn(ears, prior, session_id) do
+    result = Ears.finish(ears)
+    pcm = Ears.pcm(ears)
+
+    joined =
+      with {:ok, text} <- result,
+           %{id: id, pcm: before} when is_binary(pcm) <- prior,
+           false <- blank?(text) do
+        transcribe_joined(ears, id, before, pcm, session_id)
+      else
+        _ -> nil
+      end
+
+    {result, %{pcm: pcm, joined: joined}}
+  end
+
+  defp transcribe_joined(ears, id, before, pcm, session_id) do
+    case Ears.finish_joined(ears, before) do
+      {:ok, text} ->
+        if not blank?(text), do: %{id: id, text: text, pcm: before <> pcm}
+
+      :too_long ->
+        nil
+
+      {:error, %ProviderError{} = e} ->
+        Logger.warning(
+          "Session #{session_id}: the joined transcription failed with #{e.kind} " <>
+            "(status #{inspect(e.status)}), so the words are appended"
+        )
+
+        nil
+    end
+  end
+
+  # Speech that starts while the reply is still thinking may be noise, so the
+  # reply goes on, but what the client would play or show (and how the task
+  # ends) waits in `held` until the speech is transcribed.
+  defp hold(s), do: %{s | held: []} |> listen() |> begin_ears()
+
+  # Words cancel the held reply and join its user message; after a blank turn
+  # or a failed transcription the reply goes on (maybe_release/1).
+  defp transcribed(%{held: held} = s, result, heard) when is_list(held) do
+    case result do
+      {:ok, text} ->
+        if blank?(text),
+          do: s,
+          else: transcribed(%{drop_reply(s) | pending_user: s.reply.user}, result, heard)
+
+      {:error, %ProviderError{} = e} ->
+        report(s, e)
+    end
   end
 
   # With no client left there is nobody to reply to: the words wait as a
   # pending user message, as if the reply had been stopped while thinking.
-  defp transcribed(s, result) do
+  defp transcribed(s, result, heard) do
     with {:ok, text} <- result,
-         {:ok, message} <- save_user_text(s, text) do
-      s = %{s | pending_user: nil} |> notify({:caption, :user, message.content, true})
+         {:ok, message, audio} <- save_user_text(s, text, heard) do
+      s =
+        %{s | pending_user: nil, user_audio: audio}
+        |> notify({:caption, :user, message.content, true})
 
       if s.channel,
         do: start_reply(s, message),
@@ -334,19 +416,31 @@ defmodule Iexcat.Voice.SessionServer do
 
   # A reply interrupted while thinking leaves its user message pending: the
   # next speech is added to it, and a blank next turn simply asks again.
-  defp save_user_text(%{pending_user: nil} = s, text) do
+  # The joined audio's transcript, when there is one, replaces the message
+  # instead. Also returns the audio the saved message keeps: only audio that
+  # says exactly its text.
+  defp save_user_text(%{pending_user: nil} = s, text, heard) do
     if blank?(text) do
       :blank
     else
-      {:ok, _} = Sessions.add_message(s.session_id, %{role: "user", content: text})
+      {:ok, message} = Sessions.add_message(s.session_id, %{role: "user", content: text})
+      {:ok, message, heard.pcm && %{id: message.id, pcm: heard.pcm}}
     end
   end
 
-  defp save_user_text(%{pending_user: pending}, text) do
-    if blank?(text) do
-      {:ok, pending}
-    else
-      {:ok, _} = Sessions.update_message(pending, %{content: pending.content <> " " <> text})
+  defp save_user_text(%{pending_user: %{id: id} = pending} = s, text, heard) do
+    cond do
+      blank?(text) ->
+        {:ok, pending, s.user_audio}
+
+      match?(%{id: ^id}, heard.joined) ->
+        {:ok, message} = Sessions.update_message(pending, %{content: heard.joined.text})
+        {:ok, message, %{id: id, pcm: heard.joined.pcm}}
+
+      true ->
+        content = pending.content <> " " <> text
+        {:ok, message} = Sessions.update_message(pending, %{content: content})
+        {:ok, message, nil}
     end
   end
 
@@ -360,13 +454,7 @@ defmodule Iexcat.Voice.SessionServer do
     session = Sessions.get_session!(s.session_id)
     project = Projects.get_project!(session.project_id)
     settings = if mode == :voice, do: Mouth.with_keys(s.settings), else: s.settings
-
-    request = %Request{
-      system: Prompt.system(project, session, mode),
-      messages: Prompt.messages(session.id),
-      tools: if(settings["memory"]["enabled"], do: Tools.definitions(), else: []),
-      effort: settings["brain"]["effort"]
-    }
+    tools = if settings["memory"]["enabled"], do: Tools.definitions(), else: []
 
     ctx = %{
       server: self(),
@@ -374,12 +462,16 @@ defmodule Iexcat.Voice.SessionServer do
       session_id: s.session_id,
       settings: settings,
       project: project,
+      session: session,
       mode: mode,
-      brain: brain_config(settings),
-      request: request
+      brain: brain_config(settings)
     }
 
-    task = Task.async(fn -> run_reply(ctx) end)
+    request =
+      %Request{messages: Prompt.messages(session.id), effort: settings["brain"]["effort"]}
+      |> put_tools(ctx, tools)
+
+    task = Task.async(fn -> run_reply(Map.put(ctx, :request, request)) end)
 
     reply = %{
       user: user_message,
@@ -415,6 +507,14 @@ defmodule Iexcat.Voice.SessionServer do
 
   defp stop_reply(%{state: :chatting} = s), do: s |> drop_reply() |> set_state(:idle)
 
+  # A held reply was still thinking, whatever the state says meanwhile. While
+  # the speech is transcribed the session stays thinking: the transcript
+  # decides what is asked next.
+  defp stop_reply(%{held: held, reply: %{} = reply} = s) when is_list(held) do
+    s = %{drop_reply(s) | pending_user: reply.user}
+    if s.transcribing, do: s, else: listen(s)
+  end
+
   defp stop_reply(%{state: state, reply: %{} = reply} = s) when state in [:thinking, :speaking] do
     pending = if state == :thinking, do: reply.user
     %{drop_reply(s) | pending_user: pending} |> listen()
@@ -424,7 +524,7 @@ defmodule Iexcat.Voice.SessionServer do
 
   # Ends the current reply early: the task dies, the turn id moves on, and the
   # saved assistant message is flagged when the client did not hear all of it.
-  defp drop_reply(%{reply: nil} = s), do: kill_task(s)
+  defp drop_reply(%{reply: nil} = s), do: %{kill_task(s) | held: nil}
 
   defp drop_reply(s) do
     %{reply: reply} = s = kill_task(s)
@@ -433,7 +533,7 @@ defmodule Iexcat.Voice.SessionServer do
       {:ok, _} = Sessions.update_message(reply.assistant, %{interrupted: true})
     end
 
-    %{s | reply: nil, turn: s.turn + 1}
+    %{s | reply: nil, held: nil, turn: s.turn + 1}
   end
 
   defp dropped?(reply),
@@ -484,6 +584,33 @@ defmodule Iexcat.Voice.SessionServer do
 
   defp maybe_save_text_reply(s), do: s
 
+  # The reply task's result, or :crashed. A held reply's end waits with the
+  # rest of its output (hold/1).
+  defp reply_ended(%{held: held} = s, outcome) when is_list(held),
+    do: %{s | held: [{:ended, outcome} | held]}
+
+  defp reply_ended(s, {:ok, usage}),
+    do: s |> maybe_save_text_reply() |> compact_if_due(usage) |> maybe_finish()
+
+  defp reply_ended(s, {:error, %ProviderError{} = e}), do: s |> report(e) |> finish_failed_reply()
+  defp reply_ended(s, :crashed), do: s |> notify({:error, @crashed}) |> finish_failed_reply()
+
+  # Once no more speech is coming in or being transcribed.
+  defp maybe_release(%{held: held, ears: nil, transcribing: nil} = s) when is_list(held),
+    do: release(s)
+
+  defp maybe_release(s), do: s
+
+  # The held reply goes on: what it sent meanwhile is handled in order.
+  defp release(%{held: held} = s) do
+    held
+    |> Enum.reverse()
+    |> Enum.reduce(%{s | held: nil}, fn
+      {:ended, outcome}, s -> reply_ended(s, outcome)
+      {:event, event}, s -> turn_event(event, s)
+    end)
+  end
+
   defp finish_failed_reply(%{state: :chatting} = s), do: s |> drop_reply() |> set_state(:idle)
   defp finish_failed_reply(s), do: s |> drop_reply() |> listen()
 
@@ -516,6 +643,12 @@ defmodule Iexcat.Voice.SessionServer do
   defp maybe_finish(s), do: s
 
   ## Events from the reply task
+
+  # While the reply is held, what the client would play or show waits.
+  defp turn_event(event, %{held: held} = s)
+       when is_list(held) and is_tuple(event) and
+              elem(event, 0) in [:caption, :audio, :sentence_done],
+       do: %{s | held: [{:event, event} | held]}
 
   defp turn_event({:text, delta}, s) do
     Phoenix.PubSub.broadcast(
@@ -554,9 +687,20 @@ defmodule Iexcat.Voice.SessionServer do
 
   defp set_state(s, state) do
     %{s | state: state, one_shot: s.one_shot and state != :idle}
+    |> keep_user_audio()
     |> notify({:state, state})
     |> schedule_idle()
   end
+
+  # Speech may join a voice message only while it is pending or its reply
+  # has not spoken yet; after that its audio is dropped.
+  defp keep_user_audio(%{user_audio: %{id: id}, pending_user: %{id: id}} = s), do: s
+
+  defp keep_user_audio(%{user_audio: %{id: id}, reply: %{user: %{id: id}}, state: state} = s)
+       when state != :speaking,
+       do: s
+
+  defp keep_user_audio(s), do: %{s | user_audio: nil}
 
   defp report(s, %ProviderError{} = e) do
     Logger.warning(
@@ -651,26 +795,27 @@ defmodule Iexcat.Voice.SessionServer do
         :ok = Settings.put(["memory", "enabled"], false)
         send(ctx.server, {:turn, ctx.turn, {:notice, ProviderError.message(e)}})
         ctx = put_in(ctx.settings["memory"]["enabled"], false)
-        converse(ctx, %{request | tools: []}, flags)
+        converse(ctx, put_tools(request, ctx, []), flags)
 
       {:error, %ProviderError{kind: :context_length}} when not flags.compacted ->
         session = Sessions.get_session!(ctx.session_id)
 
         with {:ok, _summary} <- Compactor.compact(session, ctx.project, ctx.settings, ctx.brain) do
-          session = Sessions.get_session!(ctx.session_id)
-
-          request = %{
-            request
-            | system: Prompt.system(ctx.project, session, ctx.mode),
-              messages: Prompt.messages(session.id)
-          }
-
+          ctx = %{ctx | session: Sessions.get_session!(ctx.session_id)}
+          messages = Prompt.messages(ctx.session.id)
+          request = put_tools(%{request | messages: messages}, ctx, request.tools)
           converse(ctx, request, %{flags | compacted: true})
         end
 
       {:error, _} = error ->
         error
     end
+  end
+
+  # Every request's system prompt asks for tool calls only when it carries the tools.
+  defp put_tools(request, ctx, tools) do
+    system = Prompt.system(ctx.project, ctx.session, ctx.mode, tools != [])
+    %{request | tools: tools, system: system}
   end
 
   defp brain_event(%{mode: :text} = ctx, {:text, delta}),

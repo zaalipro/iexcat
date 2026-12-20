@@ -174,7 +174,7 @@ SQLite (settings, projects, sessions, messages)  +  /data/projects/<slug>/{AGENT
   4. Each sentence goes to the Mouth, at most one request in flight per sentence, and audio is relayed in order.
   5. The assistant message is saved as sentences are confirmed `played`.
 - **Interrupting:** the process kills the Brain and Mouth tasks and increments the turn id, so late chunks are dropped. The assistant message is truncated to the sentences the client confirmed it played, and marked interrupted. That way the next reply knows what the user actually heard.
-- **Talking again while Thinking, before any audio has played:** cancel the pending reply and merge the new speech into the same user turn. For Groq, the merged audio is transcribed once. No partial assistant message is saved.
+- **Talking again while Thinking, before any audio has played:** cancel the pending reply and merge the new speech into the same user turn. For Groq and Cohere, the merged audio is transcribed once. No partial assistant message is saved.
 - **A second tab or device opens the same live session:** the newest connection takes over, and the older one shows "Opened on another device" and goes idle.
 - **Settings changed mid-session:** they apply from the next turn.
 - **Tool calls:**

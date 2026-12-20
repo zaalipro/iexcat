@@ -5,14 +5,15 @@ defmodule Iexcat.Catalog do
   lists. Each key is cached on its own, and the stored keys are tried in
   turn (`Iexcat.Keys`). Only successful lists are cached. Speech checks store
   eligibility, never audio. ElevenLabs plan info is never cached because it
-  shows the characters left.
+  shows the characters left. Cohere has no listable transcription models, so
+  only its key check is cached.
 
   The GenServer only owns the table; lookups and fetches run in the caller.
   """
   use GenServer
 
   alias Iexcat.{Brain, Keys, ProviderError, Settings}
-  alias Iexcat.Providers.{ElevenLabs, Groq}
+  alias Iexcat.Providers.{Cohere, ElevenLabs, Groq}
 
   @table __MODULE__
   @ttl_ms :timer.hours(6)
@@ -22,6 +23,7 @@ defmodule Iexcat.Catalog do
           | :elevenlabs_models
           | :elevenlabs_voices
           | :brain_models
+          | :cohere_check
           | {:groq_mouth, String.t()}
 
   def start_link(_opts), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
@@ -63,6 +65,10 @@ defmodule Iexcat.Catalog do
   def elevenlabs_user, do: rotate("elevenlabs", &ElevenLabs.user_info/1)
 
   def elevenlabs_user(key), do: ElevenLabs.user_info(key)
+
+  @doc "Whether Cohere accepts `key`. Only an accepted key is cached."
+  @spec cohere_check(String.t()) :: {:ok, :valid} | {:error, ProviderError.t()}
+  def cohere_check(key), do: cached(:cohere_check, key, fn -> Cohere.check_key(key) end)
 
   @doc "Model ids from the Brain endpoint in Settings (the key is optional)."
   @spec brain_models() ::

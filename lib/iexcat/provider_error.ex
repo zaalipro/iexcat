@@ -1,12 +1,12 @@
 defmodule Iexcat.ProviderError do
   @moduledoc """
-  A failed call to Groq, ElevenLabs or a Brain endpoint.
+  A failed call to Groq, ElevenLabs, Cohere or a Brain endpoint.
 
   `kind` drives behaviour (retry without tools, compact, show an error) and
   `message/1` gives the one plain line the UI shows.
   """
 
-  @type provider :: :groq | :elevenlabs | :brain
+  @type provider :: :groq | :elevenlabs | :cohere | :brain
   @type kind ::
           :auth
           | :forbidden
@@ -86,6 +86,7 @@ defmodule Iexcat.ProviderError do
 
   defp name(:groq), do: "Groq"
   defp name(:elevenlabs), do: "ElevenLabs"
+  defp name(:cohere), do: "Cohere"
   defp name(:brain), do: "The Brain endpoint"
 
   defp kind(status, detail) do
@@ -111,7 +112,10 @@ defmodule Iexcat.ProviderError do
       status == 401 ->
         :auth
 
-      status == 402 and String.contains?(text, ["credit", "quota", "balance"]) ->
+      # Cohere answers 402 at its billing cap ("Maximum billing reached…") or
+      # with no payment method ("…update your payment method…").
+      status == 402 and
+          String.contains?(text, ["credit", "quota", "balance", "billing", "payment method"]) ->
         :quota
 
       status == 402 ->

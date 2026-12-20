@@ -241,6 +241,7 @@ defmodule IexcatWeb.WorkspaceComponents do
         <div class="path">AGENTS.md, saves when you click away</div>
         <textarea
           id="notes"
+          phx-hook="LiveFile"
           phx-focus="focus_notes"
           phx-blur="save_notes"
           data-rev={@files_rev}
@@ -252,6 +253,7 @@ defmodule IexcatWeb.WorkspaceComponents do
         <div class="path">MEMORY.md, written by the assistant. You can edit it too.</div>
         <textarea
           id="memory"
+          phx-hook="LiveFile"
           phx-focus="focus_memory"
           phx-blur="save_memory"
           data-rev={@files_rev}

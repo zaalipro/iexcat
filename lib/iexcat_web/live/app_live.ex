@@ -150,7 +150,7 @@ defmodule IexcatWeb.AppLive do
 
   # A focused textarea isn't patched, so remember what the user saw when they
   # focused it: a change the assistant made in the meantime is then kept (see
-  # save_file/5).
+  # save_file/5). The LiveFile hook sends this again when it shows that change.
   def handle_event("focus_" <> kind, %{"value" => seen}, socket) when kind in ~w(notes memory) do
     {:noreply, update(socket, :seen, &Map.put(&1, kind, seen))}
   end
@@ -336,6 +336,7 @@ defmodule IexcatWeb.AppLive do
 
   defp provider_key("groq"), do: "a Groq"
   defp provider_key("elevenlabs"), do: "an ElevenLabs"
+  defp provider_key("cohere"), do: "a Cohere"
 
   # What the browser voice client (assets/js/voice_hook.js) reads from data-settings.
   defp voice_settings(settings, device) do

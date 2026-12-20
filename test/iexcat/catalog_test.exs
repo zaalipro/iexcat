@@ -60,6 +60,24 @@ defmodule Iexcat.CatalogTest do
     refute cached?({:groq_mouth, model}, "groq")
   end
 
+  test "a working Cohere key check is reused from the cache" do
+    id = {:cohere_check, :crypto.hash(:sha256, "iexcat-cached-check-0000")}
+    :ets.insert(Catalog, {id, {:ok, :valid}, System.monotonic_time(:millisecond)})
+    on_exit(fn -> :ets.delete(Catalog, id) end)
+
+    assert {:ok, :valid} = Catalog.cohere_check("iexcat-cached-check-0000")
+  end
+
+  test "a rejected Cohere key check is not cached" do
+    :ok = Settings.put_secret("cohere", "iexcat-fake-key-0000")
+
+    assert {:error,
+            %ProviderError{provider: :cohere, kind: :auth, status: nil, detail: "key not valid"}} =
+             Catalog.cohere_check(Settings.get_secret("cohere"))
+
+    refute cached?(:cohere_check, "cohere")
+  end
+
   @tag :elevenlabs
   test "elevenlabs models and voices are cached; the plan is always fetched" do
     key = System.get_env("ELEVENLABS_API_KEY")

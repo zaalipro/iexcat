@@ -17,7 +17,7 @@ defmodule Iexcat.Settings do
   end
 
   @topic "settings"
-  @secret_names ~w(groq elevenlabs brain)
+  @secret_names ~w(groq elevenlabs cohere brain)
   @max_backups 5
 
   @defaults %{

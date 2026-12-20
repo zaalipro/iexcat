@@ -219,6 +219,21 @@ defmodule IexcatWeb.AppLiveTest do
     assert direction.() == nil
   end
 
+  test "a Cohere Ears without a key directs to a Cohere key", %{conn: conn} do
+    {_project, session} = project_with_session("Cohere ears")
+
+    direction = fn ->
+      {:ok, view, _html} = live(conn, ~p"/s/#{session.id}")
+      if has_element?(view, "#key-direction"), do: view |> element("#key-direction") |> render()
+    end
+
+    :ok = Settings.put(["ears", "provider"], "cohere")
+    assert direction.() =~ "Add a Cohere key in Settings to start talking."
+
+    :ok = Settings.put_secret("cohere", "co-direction-test-0000")
+    assert direction.() =~ "Choose a Brain endpoint and model in Settings to start talking."
+  end
+
   test "a session renames from either title field, and a cleared title keeps the old one", %{
     conn: conn
   } do
@@ -303,6 +318,25 @@ defmodule IexcatWeb.AppLiveTest do
     :ok = Projects.append_memory(project, "7pm posts outperform mornings")
 
     assert view |> element("#memory") |> render() =~ "7pm posts outperform mornings"
+  end
+
+  # LiveView never patches a focused field. The LiveFile hook shows the new
+  # text anyway when the user hasn't typed, then sends focus_* again so the
+  # line the assistant saved isn't added a second time on blur.
+  test "a focused Memory field refreshed by its hook merges the user's typing once", %{
+    conn: conn
+  } do
+    {project, session} = project_with_session("TikTok recommendation")
+    {:ok, view, _html} = live(conn, ~p"/s/#{session.id}")
+    assert has_element?(view, "#memory[phx-hook='LiveFile']")
+    assert has_element?(view, "#notes[phx-hook='LiveFile']")
+
+    view |> element("#memory") |> render_focus(%{"value" => ""})
+    :ok = Projects.append_memory(project, "12345")
+    render_hook(view, "focus_memory", %{"value" => "- 12345\n"})
+    view |> element("#memory") |> render_blur(%{"value" => "- 12345\n- mine"})
+
+    assert Projects.read_memory(project) == "- 12345\n- mine"
   end
 
   test "transcript tab shows the summary marker after compaction", %{conn: conn} do

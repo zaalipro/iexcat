@@ -11,20 +11,25 @@ defmodule Iexcat.KeysTest do
   @moduletag timeout: 300_000
 
   setup do
-    for name <- ~w(groq elevenlabs brain), do: :ets.delete(Keys, name)
+    for name <- ~w(groq elevenlabs cohere brain), do: :ets.delete(Keys, name)
     :ok
   end
 
   # Runs with_rotation and returns its result plus the indexes (never the
   # keys, so a failing assertion prints no key) of the keys `fun` was given.
-  defp rotate(name, keys, fun) do
+  defp rotate(name, keys, fun, opts \\ []) do
     ref = make_ref()
 
     result =
-      Keys.with_rotation(name, keys, fn key ->
-        send(self(), {ref, Enum.find_index(keys, &(&1 == key))})
-        fun.(key)
-      end)
+      Keys.with_rotation(
+        name,
+        keys,
+        fn key ->
+          send(self(), {ref, Enum.find_index(keys, &(&1 == key))})
+          fun.(key)
+        end,
+        opts
+      )
 
     {result, collect(ref)}
   end
@@ -41,10 +46,37 @@ defmodule Iexcat.KeysTest do
     assert {:error, %ProviderError{provider: :groq, kind: :auth, detail: "no key stored"}} =
              Keys.with_rotation("groq", [], fn _ -> flunk("no key to try") end)
 
+    assert {:error, %ProviderError{provider: :cohere, kind: :auth, detail: "no key stored"}} =
+             Keys.with_rotation("cohere", [], fn _ -> flunk("no key to try") end)
+
     assert {:error, %ProviderError{provider: :brain, kind: :auth}} =
              Keys.with_rotation("brain", [], fn _ -> :ok end)
 
     assert Keys.in_use("groq", []) == nil
+  end
+
+  # Every key is limited on the first pass only. The wait Groq names is
+  # waited out, unless it is past the caller's max_wait_ms.
+  test "a rate limit is waited out only within the caller's max wait" do
+    keys = ["key_one", "key_two"]
+
+    limited = %ProviderError{
+      provider: :groq,
+      kind: :rate_limited,
+      detail: "Please try again in 1ms."
+    }
+
+    limited_once = fn ->
+      calls = :counters.new(1, [])
+
+      fn _key ->
+        :counters.add(calls, 1, 1)
+        if :counters.get(calls, 1) <= length(keys), do: {:error, limited}, else: :ok
+      end
+    end
+
+    assert {:ok, [0, 1, 0]} = rotate("groq", keys, limited_once.())
+    assert {{:error, ^limited}, [0, 1]} = rotate("groq", keys, limited_once.(), max_wait_ms: 0)
   end
 
   # Groq's free tier allows 7,000 to 8,000 (input) tokens a minute per model
@@ -115,7 +147,8 @@ defmodule Iexcat.KeysTest do
              rotate("groq", keys, &Groq.list_models/1)
   end
 
-  @tag :groq
+  # Needs a second Groq key to rotate to.
+  @tag :groq_old
   test "a model whose terms aren't accepted rotates too" do
     keys = [System.get_env("GROQ_API_KEY"), System.get_env("GROQ_API_KEY_OLD")]
 

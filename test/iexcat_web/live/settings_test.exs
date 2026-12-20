@@ -27,7 +27,7 @@ defmodule IexcatWeb.SettingsTest do
     :ok = Settings.put_secret("brain", "sk_test_original_0001")
     {:ok, view, _} = live(conn, ~p"/settings")
 
-    for provider <- ~w(groq elevenlabs brain) do
+    for provider <- ~w(groq elevenlabs cohere brain) do
       assert has_element?(
                view,
                "##{provider}-key-form ##{provider}-key-save[type=submit]",
@@ -198,6 +198,173 @@ defmodule IexcatWeb.SettingsTest do
     refute has_element?(view, "#groq-backup-1")
     assert has_element?(view, "#groq-backup-0 .in-use", "In use")
     assert Settings.masked_backup_keys("groq") == ["gsk_••••" <> String.slice(key, -4, 4)]
+
+    # Booleans only, so a failure never prints the key.
+    shown? = String.contains?(render(view), key)
+    refute shown?
+  end
+
+  test "Cohere has its own key row and is offered for Ears but not Mouth", %{conn: conn} do
+    {:ok, view, _} = live(conn, ~p"/settings")
+
+    assert has_element?(view, "#cohere-key-form #cohere-key-save[type=submit]", "Save")
+    assert has_element?(view, "#cohere-key-status", "Paste your key and choose Save.")
+    refute has_element?(view, "#cohere-backup-form")
+    assert has_element?(view, "#ears-form input[name='s[ears][provider]'][value=cohere]")
+    refute has_element?(view, "#mouth-form input[name='s[mouth][provider]'][value=cohere]")
+    assert has_element?(view, "#st-keys .d", "Cohere only does Ears")
+  end
+
+  test "choosing Cohere for Ears switches to its model and the languages it can transcribe",
+       %{conn: conn} do
+    :ok = Settings.put(["ears", "language"], "ka")
+    {:ok, view, _} = live(conn, ~p"/settings")
+
+    view
+    |> form("#ears-form", %{"s" => %{"ears" => %{"provider" => "cohere"}}})
+    |> render_change()
+
+    assert Settings.get()["ears"] ==
+             %{"provider" => "cohere", "model" => "cohere-transcribe-2.0", "language" => nil}
+
+    assert has_element?(view, "#ears-model option[value='cohere-transcribe-2.0-nano']")
+    assert has_element?(view, "#ears-language option[value=es]")
+    assert has_element?(view, "#ears-language[aria-describedby=ears-hint]")
+    assert has_element?(view, "#ears-hint", "Georgian")
+    refute has_element?(view, "#ears-language option[value=ka]")
+    refute has_element?(view, "#ears-language option[value=ru]")
+
+    view
+    |> form("#ears-form", %{"s" => %{"ears" => %{"model" => "cohere-transcribe-2.0-nano"}}})
+    |> render_change()
+
+    assert Settings.get()["ears"]["model"] == "cohere-transcribe-2.0-nano"
+  end
+
+  test "a stored language Cohere can't transcribe stays selected", %{conn: conn} do
+    :ok =
+      Settings.put_many([
+        {["ears", "provider"], "cohere"},
+        {["ears", "model"], "cohere-transcribe-2.0"},
+        {["ears", "language"], "ka"}
+      ])
+
+    {:ok, view, _} = live(conn, ~p"/settings")
+
+    assert has_element?(view, "#ears-language option[value=ka][selected]")
+    refute has_element?(view, "#ears-language option[value=ru]")
+  end
+
+  test "a language Cohere can transcribe is kept when switching to or from Cohere",
+       %{conn: conn} do
+    for language <- ~w(en es) do
+      :ok =
+        Settings.put_many([
+          {["ears", "provider"], "groq"},
+          {["ears", "model"], "whisper-large-v3-turbo"},
+          {["ears", "language"], language}
+        ])
+
+      {:ok, view, _} = live(conn, ~p"/settings")
+
+      view
+      |> form("#ears-form", %{"s" => %{"ears" => %{"provider" => "cohere"}}})
+      |> render_change()
+
+      assert Settings.get()["ears"] ==
+               %{
+                 "provider" => "cohere",
+                 "model" => "cohere-transcribe-2.0",
+                 "language" => language
+               }
+
+      assert has_element?(view, "#ears-language option[value=#{language}][selected]")
+    end
+
+    # Only the UI keeps Georgian off Cohere, so store it directly.
+    for {provider, model} <- [
+          {"groq", "whisper-large-v3-turbo"},
+          {"elevenlabs", "scribe_v3_live"}
+        ] do
+      :ok =
+        Settings.put_many([
+          {["ears", "provider"], "cohere"},
+          {["ears", "model"], "cohere-transcribe-2.0"},
+          {["ears", "language"], "ka"}
+        ])
+
+      {:ok, view, _} = live(conn, ~p"/settings")
+
+      view
+      |> form("#ears-form", %{"s" => %{"ears" => %{"provider" => provider}}})
+      |> render_change()
+
+      assert Settings.get()["ears"] ==
+               %{"provider" => provider, "model" => model, "language" => "ka"}
+
+      assert has_element?(view, "#ears-language option[value=ka][selected]")
+      assert has_element?(view, "#ears-language option[value=ru]")
+      refute has_element?(view, "#ears-hint", "Georgian")
+    end
+  end
+
+  test "Cohere Ears takes only its own model IDs", %{conn: conn} do
+    :ok =
+      Settings.put_many([
+        {["ears", "provider"], "cohere"},
+        {["ears", "model"], "cohere-transcribe-2.0"}
+      ])
+
+    {:ok, view, _} = live(conn, ~p"/settings")
+
+    assert has_element?(
+             view,
+             "#ears-model option[value='cohere-transcribe-2.0'][selected]",
+             "cohere-transcribe-2.0 (most accurate, recommended)"
+           )
+
+    assert has_element?(
+             view,
+             "#ears-model option[value='cohere-transcribe-2.0-nano']",
+             "cohere-transcribe-2.0-nano (smaller, faster)"
+           )
+
+    # The select has no "Type a model ID…" field, so send the IDs past its options
+    # the way a hand-made request would.
+    for model <- ~w(cohere-transcribe-03-2026 whisper-large-v3-turbo scribe_v3_live) do
+      view
+      |> element("#ears-form")
+      |> render_change(%{"s" => %{"ears" => %{"model" => model}}})
+
+      assert Settings.get()["ears"]["model"] == "cohere-transcribe-2.0"
+      assert has_element?(view, "#ears-model option[value='cohere-transcribe-2.0'][selected]")
+      refute has_element?(view, "#ears-model option[value='#{model}']")
+    end
+  end
+
+  test "invalid cohere key shows the rejection line", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/settings")
+
+    submit_key(view, "#cohere-key-form", "iexcat-fake-key-0000")
+
+    render_async(view, 30_000)
+
+    assert has_element?(
+             view,
+             "#cohere-key-status.err",
+             "Cohere rejected the key. Update it in Settings."
+           )
+  end
+
+  @tag :cohere
+  test "a working Cohere key says it is for Ears only", %{conn: conn} do
+    key = System.get_env("COHERE_API_KEY")
+    {:ok, view, _html} = live(conn, ~p"/settings")
+
+    submit_key(view, "#cohere-key-form", key)
+    render_async(view, 30_000)
+
+    assert has_element?(view, "#cohere-key-status", "Works. Used for Ears only.")
 
     # Booleans only, so a failure never prints the key.
     shown? = String.contains?(render(view), key)
