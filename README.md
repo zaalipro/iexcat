@@ -21,11 +21,28 @@ To skip the questions, set `IEXCAT_PASSWORD`, `IEXCAT_DOMAIN` and/or `IEXCAT_POR
 curl -fsSL https://raw.githubusercontent.com/zaalipro/iexcat/main/install.sh | sudo IEXCAT_PASSWORD='…' IEXCAT_DOMAIN=voice.example.com bash
 ```
 
+## Sign-in and settings
+
+Sign in to the same server from your phone and laptop with one password. Use HTTPS for remote access. Five consecutive failed sign-ins block that IP for 15 minutes, starting with the fifth failure. A successful sign-in or an hour without failures resets the count. Temporary bans are in server memory and clear on restart. Under **Settings → Access**, you can change the password or sign out other devices.
+
+Provider keys and backups are encrypted in the server's SQLite database. Enter them once; other devices see only masked hints. Back up the database and keep the server's `IEXCAT_ENCRYPTION_KEY` safe separately. Settings, shortcuts and desktop sidebar positions are shared. The server remembers audio selections per browser using a signed, non-login device cookie, so your phone won't try to use your laptop's microphone.
+
 ## API keys
 
-Add your Groq and ElevenLabs keys, and the Brain's key, in Settings. Each one can have up to 5 backup keys. If a key is rejected, refused, out of credits, rate limited or still needs a model's terms accepted, the next one takes over, and later requests start from the key that worked. When every key is briefly rate limited (Groq's free tier allows a few thousand tokens a minute), iexcat waits up to 20 seconds and tries again instead of failing the turn. Keys are stored encrypted and only shown masked.
+In Settings, paste a provider key and choose **Save**. Use **Add** for each backup (up to five per provider). Leaving a key field or autofilling it does not save or validate its contents. Other settings still save automatically.
 
-Groq's text-to-speech model (Orpheus) needs its terms accepted once per Groq organisation, at https://console.groq.com/playground?model=canopylabs%2Forpheus-v1-english. On ElevenLabs' free plan, only the default (premade) voices work through the API; Settings marks the others.
+If a key is rejected, refused, out of credits, rate limited or still needs a model's terms accepted, the next one takes over, and later requests start from the key that worked. When every key is briefly rate limited (Groq's free tier allows a few thousand tokens a minute), iexcat waits up to 20 seconds and tries again instead of failing the turn. Keys are stored encrypted and only shown masked.
+
+**Settings → Mouth → Check Groq speech** tests the selected Groq voice with a short request, without using ElevenLabs. If Groq requires your organisation to accept [the Orpheus terms](https://console.groq.com/playground?model=canopylabs%2Forpheus-v1-english), follow the link in Settings and check again.
+
+If no Groq key can speak because acceptance is pending, voice mode sends the remaining reply text to ElevenLabs using your saved voice and credits. On ElevenLabs' free plan, use a premade voice; Settings marks the others. If there's no ElevenLabs key or it can't speak either, the full reply appears as text. Groq stays selected. Idle text chat never uses speech credits.
+
+## Conversation controls
+
+- Type a message and press **Enter** to send or **Shift+Enter** for a new line. Chat and voice share one transcript. With voice off, only the Brain is needed and replies are silent. With voice on, replies are spoken.
+- Click **Play** or press **Alt+V** (**Option+V** on Mac) to start continuous listening. Click **Stop** or press the same shortcut again to stop. With voice off, hold **Space** for one turn and release to send it. Change or disable either shortcut under **Settings → Voice shortcuts**. Shortcuts work on the conversation screen, not while typing.
+- Open **Audio devices** beside Play to choose a microphone and speaker independently. Allow microphone access to reveal device names. If your browser can’t route playback, choose the output in your system sound settings.
+- Use the two arrows beside the session title to collapse or reopen each desktop sidebar. Both positions are saved on the server.
 
 ## Try it on a Mac or laptop
 
@@ -70,6 +87,7 @@ Elixir doesn't need to be installed: `bin/dev` runs commands with the pinned OTP
 bin/dev mix setup
 bin/dev mix phx.server   # http://localhost:4000
 bin/dev mix test
+node --experimental-default-type=module --test test/js/*.test.mjs
 ```
 
 `mix assets.setup` also runs `npm ci` in `assets/` and copies the browser VAD files into `priv/static/vad/`.

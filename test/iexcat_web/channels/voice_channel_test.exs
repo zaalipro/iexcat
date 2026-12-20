@@ -15,17 +15,19 @@ defmodule IexcatWeb.VoiceChannelTest do
   @frame 3_200
   @reply_timeout 60_000
 
-  setup do
+  setup tags do
     {:ok, project} = Projects.create_project("Voice test")
     {:ok, session} = Sessions.create_session(project.id)
 
-    Enum.each(
-      [{"groq", "GROQ_API_KEY"}, {"brain", "GROQ_API_KEY"}, {"elevenlabs", "ELEVENLABS_API_KEY"}],
-      fn {name, var} ->
-        key = System.get_env(var)
-        if key not in [nil, ""], do: :ok = Settings.put_secret(name, key)
-      end
-    )
+    if key = System.get_env("GROQ_API_KEY") do
+      :ok = Settings.put_secret("groq", key)
+      :ok = Settings.put_secret("brain", key)
+    end
+
+    if tags[:tts] && System.get_env("IEXCAT_TEST_ELEVENLABS_CREDITS") == "1" do
+      if key = System.get_env("ELEVENLABS_API_KEY"),
+        do: :ok = Settings.put_secret("elevenlabs", key)
+    end
 
     brain = Iexcat.Live.groq_brain()
 
@@ -51,6 +53,111 @@ defmodule IexcatWeb.VoiceChannelTest do
     {:ok, socket} = connect(UserSocket, %{"token" => token})
 
     %{project: project, session: session, socket: socket, topic: "voice:#{session.id}"}
+  end
+
+  test "typed messages reject blanks and missing Brain settings without saving a turn",
+       %{socket: socket, topic: topic, session: session} do
+    {:ok, %{state: "idle"}, channel} = join(socket, VoiceChannel, topic)
+    :ok = Settings.put(["brain", "base_url"], "")
+
+    for text <- [" \n ", String.duplicate("a", 8001), "Hi"] do
+      ref = push(channel, "text", %{"text" => text})
+      assert_reply ref, :error, %{reason: reason}, 1000
+      assert is_binary(reason)
+    end
+
+    assert Sessions.transcript(session.id) == []
+  end
+
+  test "idle chat reaches the Brain without speech and returns to idle on failure",
+       %{socket: socket, topic: topic, session: session} do
+    :ok = Settings.put(["brain", "base_url"], "http://127.0.0.1:1/v1")
+    :ok = Settings.put_secret("brain", "")
+    :ok = Settings.put_secret("elevenlabs", "")
+    :ok = Settings.put(["mouth", "provider"], "elevenlabs")
+    {:ok, %{state: "idle"}, channel} = join(socket, VoiceChannel, topic)
+
+    ref = push(channel, "text", %{"text" => "  First line\nsecond line  "})
+    assert_reply ref, :ok, %{}, 1000
+    assert_push "state", %{state: "chatting"}, 1000
+    assert_push "error", %{text: error}, 5000
+    assert error =~ "Brain endpoint"
+    assert_push "state", %{state: "idle"}, 1000
+    assert [%{role: "user", content: "First line\nsecond line"}] = Sessions.transcript(session.id)
+  end
+
+  test "a chat-only tab taking over a voice session never triggers playback",
+       %{socket: socket, topic: topic} do
+    :ok = Settings.put(["brain", "base_url"], "http://127.0.0.1:1/v1")
+    :ok = Settings.put_secret("brain", "")
+    :ok = Settings.put(["mouth", "provider"], "elevenlabs")
+    :ok = Settings.put_secret("elevenlabs", "")
+    first = start_talking(socket, topic)
+    Process.unlink(first.channel_pid)
+    {:ok, _, second} = join(socket, VoiceChannel, topic)
+    ref = push(second, "text", %{"text" => "Hi", "audio_response" => false})
+    assert_reply ref, :ok, %{}, 1000
+    assert_push "state", %{state: "chatting"}, 1000
+    assert_push "state", %{state: "idle"}, 5000
+  end
+
+  test "a single push-to-talk turn returns to idle instead of leaving voice on",
+       %{socket: socket, topic: topic, session: session} do
+    {:ok, %{state: "idle"}, channel} = join(socket, VoiceChannel, topic)
+    push(channel, "ptt_start")
+    assert_push "state", %{state: "listening"}, 1000
+    push(channel, "audio", {:binary, <<0::160>>})
+    push(channel, "turn_end")
+    assert_push "state", %{state: "thinking"}, 1000
+    assert_push "state", %{state: "idle"}, 1000
+    assert Sessions.transcript(session.id) == []
+  end
+
+  test "taking over a held key cancels that recording and permits normal turns",
+       %{socket: socket, topic: topic} do
+    {:ok, _, first} = join(socket, VoiceChannel, topic)
+    Process.unlink(first.channel_pid)
+    push(first, "ptt_start")
+    assert_push "state", %{state: "listening"}, 1000
+    {:ok, %{state: "idle"}, second} = join(socket, VoiceChannel, topic)
+    assert_push "taken_over", %{}, 1000
+    push(second, "start")
+    assert_push "state", %{state: "listening"}, 1000
+    push(second, "turn_start")
+    push(second, "turn_end")
+    assert_push "state", %{state: "thinking"}, 1000
+    assert_push "state", %{state: "listening"}, 1000
+  end
+
+  test "a stopped push-to-talk turn cannot reopen the microphone or change continuous mode",
+       %{socket: socket, topic: topic} do
+    {:ok, _, channel} = join(socket, VoiceChannel, topic)
+    push(channel, "ptt_start")
+    assert_push "state", %{state: "listening"}, 1000
+    push(channel, "pause")
+    assert_push "state", %{state: "idle"}, 1000
+    push(channel, "turn_end")
+    push(channel, "start")
+    assert_push "state", %{state: "listening"}, 1000
+    push(channel, "turn_start")
+    push(channel, "turn_end")
+    assert_push "state", %{state: "thinking"}, 1000
+    assert_push "state", %{state: "listening"}, 1000
+  end
+
+  @tag :groq
+  test "idle chat saves both sides without playback acknowledgements",
+       %{socket: socket, topic: topic, session: session} do
+    {:ok, _, channel} = join(socket, VoiceChannel, topic)
+    ref = push(channel, "text", %{"text" => "What is 2 + 2? Answer with just the digit."})
+    assert_reply ref, :ok, %{}, 1000
+    assert_push "state", %{state: "idle"}, @reply_timeout
+    refute_push "audio", _, 0
+
+    assert [%{role: "user"}, %{role: "assistant", content: answer}] =
+             Sessions.transcript(session.id)
+
+    assert answer =~ "4"
   end
 
   @tag :groq
@@ -103,9 +210,7 @@ defmodule IexcatWeb.VoiceChannelTest do
     assert Projects.read_memory(project) =~ ~r/green/i
   end
 
-  # Ears and Brain hand over from a rejected main key to the backup. The Groq
-  # Mouth then tries both keys too and ends on Orpheus' terms, not on the
-  # rejected key.
+  # A backup may transcribe and answer even when it cannot synthesize speech.
   @tag :groq
   test "a rejected key hands over to the backup for Ears and Brain",
        %{socket: socket, topic: topic, session: session} do
@@ -118,22 +223,25 @@ defmodule IexcatWeb.VoiceChannelTest do
 
     :ok = Settings.put(["mouth"], %{Settings.get()["mouth"] | "provider" => "groq"})
 
-    # ProviderError.message/1 for Groq's answer to an Orpheus request.
-    terms =
-      "Groq needs you to accept this model's terms once at " <>
-        "https://console.groq.com/playground?model=canopylabs%2Forpheus-v1-english, then try again."
-
     channel = start_talking(socket, topic)
     say(channel, "What is two plus two? Answer in one short sentence.")
+    assert_push "state", %{state: "thinking"}, 5000
 
-    assert_push "error", %{text: text}, @reply_timeout
-    refute text == "Groq rejected the key. Update it in Settings."
-    assert text == terms
+    if Iexcat.Live.groq_tts?() do
+      assert_push "audio", {:binary, <<turn::32, _::binary>>}, @reply_timeout
+      play_reply(channel, turn)
+    else
+      assert_push "state", %{state: "listening"}, @reply_timeout
+      refute_push "audio", _, 0
+    end
 
-    assert Enum.any?(
-             Sessions.transcript(session.id),
-             &(&1.role == "user" and &1.content =~ ~r/\b(two|2) plus (two|2)\b/i)
-           )
+    refute_push "error", _, 0
+
+    assert [%{role: "user", content: question}, %{role: "assistant", content: answer}] =
+             Sessions.transcript(session.id)
+
+    assert question =~ ~r/\b(two|2) plus (two|2)\b/i
+    assert answer =~ ~r/\b(four|4)\b/i
   end
 
   @tag :groq

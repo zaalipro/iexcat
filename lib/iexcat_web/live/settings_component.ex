@@ -5,8 +5,8 @@ defmodule IexcatWeb.SettingsComponent do
   Provider keys, Ears, Turn detection, Brain, Mouth, Memory and long
   conversations, Access, Look.
 
-  Every change saves itself through `phx-change` and briefly shows "Saved".
-  A saved key is validated straight away; only masked keys are rendered.
+  Preferences save through `phx-change`. Credentials require an explicit
+  submission. Saved keys are validated straight away; only masked hints are rendered.
   Each key can have up to five backup keys (`Iexcat.Keys` tries them in
   turn), each with its own check line.
   Model and voice lists come from `Iexcat.Catalog` through `start_async`, so
@@ -103,12 +103,10 @@ defmodule IexcatWeb.SettingsComponent do
     {:ok,
      assign(socket,
        loaded: false,
-       settings: Settings.get(),
        masked: masked(),
-       key_rev: 0,
        key_status: %{"groq" => nil, "elevenlabs" => nil},
        backup_status: Map.new(@key_names, &{&1, []}),
-       backup_note: %{},
+       key_notes: %{},
        groq_models: nil,
        el_models: nil,
        el_tier: nil,
@@ -124,7 +122,7 @@ defmodule IexcatWeb.SettingsComponent do
        brain_custom: false,
        brain_test: nil,
        compact_custom: false,
-       groq_mouth_error: nil,
+       groq_speech: nil,
        password_open: false,
        password_status: nil,
        renew_token: nil,
@@ -133,6 +131,11 @@ defmodule IexcatWeb.SettingsComponent do
   end
 
   @impl true
+  def update(%{refresh_key: provider}, socket) do
+    {:ok,
+     socket |> assign(masked: masked(), brain_test: nil) |> refresh_backups() |> recheck(provider)}
+  end
+
   def update(assigns, socket) do
     socket = assign(socket, assigns)
 
@@ -153,51 +156,39 @@ defmodule IexcatWeb.SettingsComponent do
   ## Events
 
   @impl true
-  def handle_event("save_key", %{"provider" => name, "api_key" => value}, socket)
-      when name in @key_names do
-    value = String.trim(value)
-
-    if value == "" or value == socket.assigns.masked[name] or value == Settings.get_secret(name) do
-      {:noreply, socket}
-    else
-      :ok = Settings.put_secret(name, value)
-      # The talk screen's "add a key" direction depends on these.
-      send(self(), {:secrets_changed})
-
-      socket =
+  def handle_event(
+        event,
+        %{"intent" => event, "provider" => name, "api_key" => raw} = params,
         socket
-        |> assign(masked: masked(), brain_test: nil)
-        |> update(:key_rev, &(&1 + 1))
-        |> saved()
+      )
+      when event in ~w(save_key add_backup) and name in @key_names and is_binary(raw) and
+             not is_map_key(params, "_target") do
+    value = String.trim(raw)
+    kind = if event == "save_key", do: "key", else: "backup"
 
-      {:noreply, recheck(socket, name)}
-    end
-  end
+    socket =
+      socket
+      |> push_event("clear-api-key", %{id: "#{name}-#{kind}-input"})
+      |> put_note(name, kind, nil)
 
-  def handle_event("add_backup", %{"provider" => name, "api_key" => value}, socket)
-      when name in @key_names do
-    value = String.trim(value)
-
-    case value != "" && Settings.add_backup_key(name, value) do
-      false ->
+    cond do
+      value == "" or String.contains?(value, "••••") ->
         {:noreply, socket}
 
-      :ok ->
-        {:noreply,
-         socket
-         |> put_note(name, nil)
-         |> refresh_backups()
-         |> update(:key_rev, &(&1 + 1))
-         |> saved()
-         |> recheck(name)}
+      Auth.verify_password(value) or (raw != value and Auth.verify_password(raw)) ->
+        {:noreply, put_note(socket, name, kind, "Use a provider key, not your sign-in password.")}
 
-      {:error, :duplicate} ->
-        {:noreply, put_note(socket, name, "That key is already saved.")}
+      event == "save_key" and value == Settings.get_secret(name) ->
+        {:noreply, socket}
 
-      {:error, :too_many} ->
-        {:noreply, put_note(socket, name, "You can keep up to #{@max_backups} backup keys.")}
+      true ->
+        {:noreply, save_credential(socket, name, kind, value)}
     end
   end
+
+  # Old tabs can still send change events without a submit button.
+  def handle_event(event, _params, socket) when event in ~w(save_key add_backup),
+    do: {:noreply, socket}
 
   def handle_event("remove_backup", %{"provider" => name, "index" => index}, socket)
       when name in @key_names do
@@ -205,12 +196,17 @@ defmodule IexcatWeb.SettingsComponent do
       {i, ""} ->
         :ok = Settings.delete_backup_key(name, i)
 
-        {:noreply,
-         socket
-         |> update(:backup_status, &Map.update!(&1, name, fn list -> List.delete_at(list, i) end))
-         |> put_note(name, nil)
-         |> refresh_backups()
-         |> saved()}
+        socket =
+          socket
+          |> update(
+            :backup_status,
+            &Map.update!(&1, name, fn list -> List.delete_at(list, i) end)
+          )
+          |> put_note(name, "backup", nil)
+          |> refresh_backups()
+          |> saved()
+
+        {:noreply, if(name == "groq", do: check_groq_mouth(socket), else: socket)}
 
       _ ->
         {:noreply, socket}
@@ -230,7 +226,7 @@ defmodule IexcatWeb.SettingsComponent do
           do: {path, value}
 
     changes = special ++ changes
-    Enum.each(changes, fn {path, value} -> :ok = Settings.put(path, value) end)
+    :ok = Settings.put_many(changes)
     {:noreply, after_save(socket, Enum.map(changes, &elem(&1, 0)))}
   end
 
@@ -240,6 +236,10 @@ defmodule IexcatWeb.SettingsComponent do
       when is_binary(url) do
     :ok = Settings.put(["brain", "base_url"], url)
     {:noreply, after_save(socket, [["brain", "base_url"]])}
+  end
+
+  def handle_event("check_groq_speech", _params, socket) do
+    {:noreply, check_groq_mouth(socket, :recheck)}
   end
 
   def handle_event("test_brain", _params, socket) do
@@ -381,13 +381,14 @@ defmodule IexcatWeb.SettingsComponent do
   end
 
   def handle_async(:groq_mouth, {:ok, result}, socket) do
-    error =
+    status =
       case result do
-        {:error, %ProviderError{kind: :terms_required} = e} -> ProviderError.message(e)
-        _works_or_other -> nil
+        {:ok, :works} -> {:ok, "Groq speech is ready."}
+        {:error, %ProviderError{kind: :terms_required}} -> :terms_required
+        {:error, error} -> {:err, ProviderError.message(error)}
       end
 
-    {:noreply, assign(socket, groq_mouth_error: error)}
+    {:noreply, assign(socket, groq_speech: status)}
   end
 
   def handle_async(:library, {:ok, {query, result}}, socket) do
@@ -423,6 +424,7 @@ defmodule IexcatWeb.SettingsComponent do
      case name do
        name when name in [:groq, :elevenlabs] -> check_failed(socket, to_string(name), line)
        :brain_test -> assign(socket, brain_test: {:err, line})
+       :groq_mouth -> assign(socket, groq_speech: {:err, line})
        :brain_models -> assign(socket, brain_models: nil, brain_models_error: line)
        _other -> assign(socket, voice_note: {:err, line})
      end}
@@ -488,20 +490,21 @@ defmodule IexcatWeb.SettingsComponent do
   end
 
   defp recheck(socket, "brain"), do: load_brain_models(socket)
+  defp recheck(socket, "groq"), do: socket |> check_key("groq") |> check_groq_mouth()
   defp recheck(socket, name), do: check_key(socket, name)
 
-  # Groq refuses Orpheus until the account accepts its terms; say so up front.
-  defp check_groq_mouth(socket) do
-    mouth = Settings.get()["mouth"]
+  defp check_groq_mouth(socket, purpose \\ :probe) do
+    mouth = socket.assigns.settings["mouth"]
 
     if mouth["provider"] == "groq" and Settings.keys("groq") != [] do
       model = mouth["groq_model"]
+      voice = mouth["groq_voice"]
 
       socket
-      |> assign(groq_mouth_error: nil)
-      |> start_async(:groq_mouth, fn -> Catalog.groq_mouth_check(model) end)
+      |> assign(groq_speech: :testing)
+      |> start_async(:groq_mouth, fn -> Catalog.groq_mouth_check(model, voice, purpose) end)
     else
-      assign(socket, groq_mouth_error: nil)
+      assign(socket, groq_speech: nil)
     end
   end
 
@@ -629,7 +632,7 @@ defmodule IexcatWeb.SettingsComponent do
         do: load_brain_models(socket),
         else: socket
 
-    if touched?.([["mouth", "provider"], ["mouth", "groq_model"]]),
+    if touched?.([["mouth", "provider"], ["mouth", "groq_model"], ["mouth", "groq_voice"]]),
       do: check_groq_mouth(socket),
       else: socket
   end
@@ -684,13 +687,44 @@ defmodule IexcatWeb.SettingsComponent do
 
   defp masked, do: Map.new(@key_names, &{&1, Settings.masked_secret(&1)})
 
+  defp shortcut_label(""), do: "Off"
+
+  defp shortcut_label(binding) do
+    binding
+    |> String.split("+")
+    |> Enum.map_join(" + ", &String.replace(&1, ~r/^(Key|Digit)/, ""))
+  end
+
   defp put_status(socket, name, status),
     do: update(socket, :key_status, &Map.put(&1, name, status))
 
   defp put_backup_status(socket, name, statuses),
     do: update(socket, :backup_status, &Map.put(&1, name, statuses))
 
-  defp put_note(socket, name, note), do: update(socket, :backup_note, &Map.put(&1, name, note))
+  defp put_note(socket, name, kind, note),
+    do: update(socket, :key_notes, &Map.put(&1, {name, kind}, note))
+
+  defp save_credential(socket, name, "key", value) do
+    :ok = Settings.put_secret(name, value)
+
+    socket
+    |> assign(masked: masked(), brain_test: nil)
+    |> saved()
+    |> recheck(name)
+  end
+
+  defp save_credential(socket, name, "backup", value) do
+    case Settings.add_backup_key(name, value) do
+      :ok ->
+        socket |> refresh_backups() |> saved() |> recheck(name)
+
+      {:error, :duplicate} ->
+        put_note(socket, name, "backup", "That key is already saved.")
+
+      {:error, :too_many} ->
+        put_note(socket, name, "backup", "You can keep up to #{@max_backups} backup keys.")
+    end
+  end
 
   # Turns per-key check results into status lines; nil means no main key.
   defp put_checks(socket, name, main, backups, line) do
@@ -860,7 +894,7 @@ defmodule IexcatWeb.SettingsComponent do
     end
   end
 
-  defp key_line(nil), do: {"off", "Paste your key and press Enter."}
+  defp key_line(nil), do: {"off", "Paste your key and choose Save."}
   defp key_line(:checking), do: {"off", "Checking…"}
   defp key_line({:ok, text}), do: {nil, text}
   defp key_line({:error, text}), do: {"err", text}
@@ -936,12 +970,72 @@ defmodule IexcatWeb.SettingsComponent do
 
   attr :name, :string, required: true
   attr :label, :string, required: true
+  attr :placeholder, :string, required: true
+  attr :note, :string, default: nil
+  attr :myself, :any, required: true
+  attr :backup, :boolean, default: false
+
+  defp key_form(assigns) do
+    assigns =
+      assign(assigns,
+        form: to_form(%{"provider" => assigns.name, "api_key" => ""}),
+        prefix: assigns.name <> if(assigns.backup, do: "-backup", else: "-key"),
+        intent: if(assigns.backup, do: "add_backup", else: "save_key")
+      )
+
+    ~H"""
+    <.form
+      for={@form}
+      id={"#{@prefix}-form"}
+      class={["key-form", @backup && "bk-add"]}
+      method="post"
+      autocomplete="off"
+      phx-auto-recover="ignore"
+      phx-submit={@intent}
+      phx-target={@myself}
+    >
+      <.input type="hidden" id={"#{@prefix}-provider"} field={@form[:provider]} />
+      <.input
+        type="password"
+        field={@form[:api_key]}
+        id={"#{@prefix}-input"}
+        class="inp"
+        phx-hook="ApiKey"
+        phx-update="ignore"
+        data-placeholder={@placeholder}
+        placeholder={@placeholder}
+        aria-label={@label}
+        autocomplete="off"
+        data-1p-ignore="true"
+        data-lpignore="true"
+        data-bwignore="true"
+        spellcheck="false"
+        required
+      />
+      <button
+        type="submit"
+        id={if @backup, do: "#{@prefix}-add", else: "#{@prefix}-save"}
+        name="intent"
+        value={@intent}
+        class="btn"
+        aria-label={if @backup, do: @label, else: "Save #{@label}"}
+      >
+        {if @backup, do: "Add", else: "Save"}
+      </button>
+    </.form>
+    <p :if={@note} id={"#{@prefix}-note"} class="status err" role="alert">
+      <i></i>{@note}
+    </p>
+    """
+  end
+
+  attr :name, :string, required: true
+  attr :label, :string, required: true
   attr :masked, :list, required: true
   attr :statuses, :list, required: true
   attr :in_use, :integer, default: nil
   attr :note, :string, default: nil
   attr :can_add, :boolean, required: true
-  attr :key_rev, :integer, required: true
   attr :myself, :any, required: true
 
   defp backups(assigns) do
@@ -967,27 +1061,15 @@ defmodule IexcatWeb.SettingsComponent do
         </div>
         <.status id={"#{@name}-backup-#{i}-status"} line={backup_line(Enum.at(@statuses, i))} />
       </div>
-      <form
+      <.key_form
         :if={@can_add and length(@masked) < @max}
-        id={"#{@name}-backup-form"}
-        class="bk-add"
-        phx-submit="add_backup"
-        phx-target={@myself}
-      >
-        <input type="hidden" name="provider" value={@name} />
-        <input
-          id={"#{@name}-backup-input-#{@key_rev}"}
-          class="inp"
-          name="api_key"
-          placeholder="Add a backup key"
-          aria-label={"Add a backup #{@label} key"}
-          autocomplete="off"
-          spellcheck="false"
-        />
-      </form>
-      <p :if={@note} id={"#{@name}-backup-note"} class="status err" role="status">
-        <i></i>{@note}
-      </p>
+        name={@name}
+        label={"Add a backup #{@label} key"}
+        placeholder="Add a backup key"
+        note={@note}
+        myself={@myself}
+        backup
+      />
     </div>
     """
   end
@@ -1053,7 +1135,7 @@ defmodule IexcatWeb.SettingsComponent do
             <h3>Provider keys</h3>
           </div>
           <p class="d">
-            Ears and Mouth share these. The Brain has its own key below. If a key is rejected or runs out, the next one is tried.
+            Keys are encrypted on your server and shared across signed-in devices. Ears and Mouth share these keys. The Brain has its own key below. If a key is rejected or runs out, the next one is tried.
           </p>
           <div
             :for={{name, label} <- [{"groq", "Groq"}, {"elevenlabs", "ElevenLabs"}]}
@@ -1061,25 +1143,13 @@ defmodule IexcatWeb.SettingsComponent do
           >
             <b>{label}</b>
             <div>
-              <form
-                id={"#{name}-key-form"}
-                phx-submit="save_key"
-                phx-change="save_key"
-                phx-target={@myself}
-              >
-                <input type="hidden" name="provider" value={name} />
-                <input
-                  id={"#{name}-key-#{@key_rev}"}
-                  class="inp"
-                  name="api_key"
-                  value={@masked[name]}
-                  placeholder="Paste your key"
-                  aria-label={"#{label} API key"}
-                  autocomplete="off"
-                  spellcheck="false"
-                  phx-debounce="blur"
-                />
-              </form>
+              <.key_form
+                name={name}
+                label={"#{label} API key"}
+                placeholder={@masked[name] || "Paste your key"}
+                note={@key_notes[{name, "key"}]}
+                myself={@myself}
+              />
               <.status id={"#{name}-key-status"} line={key_line(@key_status[name])} />
               <.backups
                 name={name}
@@ -1087,9 +1157,8 @@ defmodule IexcatWeb.SettingsComponent do
                 masked={@backups[name]}
                 statuses={@backup_status[name]}
                 in_use={@in_use[name]}
-                note={@backup_note[name]}
+                note={@key_notes[{name, "backup"}]}
                 can_add={@masked[name] != nil}
-                key_rev={@key_rev}
                 myself={@myself}
               />
             </div>
@@ -1170,6 +1239,59 @@ defmodule IexcatWeb.SettingsComponent do
           />
         </form>
 
+        <section
+          class="st"
+          id="voice-shortcuts"
+          phx-hook="VoiceShortcuts"
+          phx-update="ignore"
+          data-hold={@settings["shortcuts"]["hold"]}
+          data-toggle={@settings["shortcuts"]["toggle"]}
+        >
+          <div class="st-h">
+            <h3>Voice shortcuts</h3>
+            <button type="button" id="shortcut-reset" class="txt-btn">Restore defaults</button>
+          </div>
+          <p class="d">
+            Select a shortcut, then press a key or combination. Shortcuts sync across your devices.
+          </p>
+          <div
+            :for={
+              {id, action, name, hint} <- [
+                {"push-to-talk", "hold", "Push to talk", "Hold for one turn. Release to send."},
+                {"toggle-voice", "toggle", "Toggle voice mode", "Press once to start, again to stop."}
+              ]
+            }
+            class="shortcut-row"
+          >
+            <div>
+              <strong>{name}</strong><p class="d">{hint}</p>
+            </div>
+            <button
+              type="button"
+              id={"shortcut-#{id}"}
+              class="btn"
+              data-record={action}
+              aria-label={"Set shortcut: #{name}"}
+              aria-pressed="false"
+            >
+              {shortcut_label(@settings["shortcuts"][action])}
+            </button>
+            <button
+              type="button"
+              id={"shortcut-clear-#{id}"}
+              class="txt-btn"
+              data-clear={action}
+              title={"Clear shortcut: #{name}"}
+              aria-label={"Clear shortcut: #{name}"}
+            >
+              <.icon name="hero-x-mark" class="size-4" />
+            </button>
+          </div>
+          <p class="d" id="shortcut-status" role="status">
+            Shortcuts work on the conversation screen when you’re not typing.
+          </p>
+        </section>
+
         <%!-- Brain --%>
         <div class="st" id="st-brain">
           <div class="st-h">
@@ -1218,34 +1340,22 @@ defmodule IexcatWeb.SettingsComponent do
           </form>
           <div class="two">
             <div class="f">
-              <label for={"brain-key-#{@key_rev}"}>API key</label>
-              <form
-                id="brain-key-form"
-                phx-submit="save_key"
-                phx-change="save_key"
-                phx-target={@myself}
-              >
-                <input type="hidden" name="provider" value="brain" />
-                <input
-                  class="inp"
-                  id={"brain-key-#{@key_rev}"}
-                  name="api_key"
-                  value={@masked["brain"]}
-                  placeholder="Not needed for some local servers"
-                  autocomplete="off"
-                  spellcheck="false"
-                  phx-debounce="blur"
-                />
-              </form>
+              <label for="brain-key-input">API key</label>
+              <.key_form
+                name="brain"
+                label="Brain API key"
+                placeholder={@masked["brain"] || "Not needed for some local servers"}
+                note={@key_notes[{"brain", "key"}]}
+                myself={@myself}
+              />
               <.backups
                 name="brain"
                 label="Brain"
                 masked={@backups["brain"]}
                 statuses={@backup_status["brain"]}
                 in_use={@in_use["brain"]}
-                note={@backup_note["brain"]}
+                note={@key_notes[{"brain", "backup"}]}
                 can_add={@masked["brain"] != nil}
-                key_rev={@key_rev}
                 myself={@myself}
               />
             </div>
@@ -1335,7 +1445,7 @@ defmodule IexcatWeb.SettingsComponent do
           <%= if @mouth["provider"] == "elevenlabs" do %>
             <div class="f">
               <div class="lb">Voice</div>
-              <div class="voices" id="voices" phx-hook=".VoicePreview">
+              <div class="voices" id="voices" phx-hook=".VoicePreview" data-speaker={@speaker}>
                 <audio id="voice-audio" preload="none" phx-update="ignore"></audio>
                 <div class="v-tabs">
                   <button
@@ -1452,7 +1562,14 @@ defmodule IexcatWeb.SettingsComponent do
                       this.audio.src = url
                       this.playing = url
                       this.mark()
-                      this.audio.play().catch(() => this.stop())
+                      const output = this.el.dataset.speaker
+                      if (this.audio.setSinkId && this.audio.sinkId !== output) {
+                        this.audio.setSinkId(output).then(() => {
+                          if (this.playing === url) return this.audio.play()
+                        }).catch(() => this.stop())
+                      } else {
+                        this.audio.play().catch(() => this.stop())
+                      }
                     })
                   },
                   updated() { this.mark() },
@@ -1549,8 +1666,40 @@ defmodule IexcatWeb.SettingsComponent do
               <p class="hint" id="groq-preview-note">
                 Groq marks this model as Preview, which means it can be withdrawn. Replies start later than with ElevenLabs, because it can't stream and takes up to 200 characters per request.
               </p>
-              <p :if={@groq_mouth_error} class="status err" id="groq-mouth-error">
-                <i></i>{@groq_mouth_error}
+              <div class="f">
+                <button
+                  type="button"
+                  class="btn"
+                  id="check-groq-speech"
+                  phx-click="check_groq_speech"
+                  phx-target={@myself}
+                  disabled={@groq_speech in [nil, :testing]}
+                >
+                  Check Groq speech
+                </button>
+                <%= if @groq_speech == :terms_required do %>
+                  <p class="status err" id="groq-mouth-error">
+                    <i></i>
+                    <span>
+                      To use this Groq voice,
+                      <.link
+                        href={"https://console.groq.com/playground?" <> URI.encode_query(model: @mouth["groq_model"])}
+                        class="link-btn"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >accept the model’s terms on Groq</.link> and check again.
+                    </span>
+                  </p>
+                <% else %>
+                  <.status :if={@groq_speech} id="groq-speech-status" line={test_line(@groq_speech)} />
+                <% end %>
+              </div>
+              <p class="d" id="speech-fallback">
+                <%= if @masked["elevenlabs"] || @backups["elevenlabs"] != [] do %>
+                  If all Groq keys are blocked by pending terms, replies use your ElevenLabs voice and credits. If neither can speak, replies appear as text.
+                <% else %>
+                  If Groq requires terms acceptance, replies appear as text. Add an ElevenLabs key to use its voice and credits as a fallback.
+                <% end %>
               </p>
             </form>
           <% end %>
@@ -1650,6 +1799,8 @@ defmodule IexcatWeb.SettingsComponent do
           <form
             :if={@password_open}
             id="password-form"
+            method="post"
+            phx-auto-recover="ignore"
             phx-submit="change_password"
             phx-target={@myself}
           >

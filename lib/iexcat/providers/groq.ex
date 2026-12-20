@@ -3,10 +3,9 @@ defmodule Iexcat.Providers.Groq do
   Groq's OpenAI-compatible API: model list, Whisper transcription and
   Orpheus speech.
 
-  Orpheus WAV sample rate: not yet measured. On 2026-12-19 Groq refused
-  `canopylabs/orpheus-v1-english` with 400 "requires terms acceptance" until
-  the org admin accepts its terms in the Groq console. `speak/4` reads the
-  rate from the WAV header, so callers never assume one.
+  `speak/4` requests WAV at normal speed and reads the sample rate from
+  the WAV header. Groq checks Orpheus terms separately from model listing
+  and transcription access.
   """
 
   alias Iexcat.Audio.Wav
@@ -56,15 +55,21 @@ defmodule Iexcat.Providers.Groq do
   @spec speak(String.t(), String.t(), String.t(), String.t()) ::
           {:ok, %{pcm: binary, rate: integer}} | {:error, ProviderError.t()}
   def speak(key, text, model, voice) do
-    body = %{model: model, input: text, voice: voice, response_format: "wav"}
+    body = %{model: model, input: text, voice: voice, response_format: "wav", speed: 1.0}
 
-    with {:ok, wav} <- request(key, method: :post, url: "/audio/speech", json: body) do
+    with {:ok, wav} <-
+           request(key,
+             method: :post,
+             url: "/audio/speech",
+             headers: [{"accept", "audio/wav"}],
+             json: body
+           ) do
       case Wav.decode(wav) do
-        {:ok, %{pcm: pcm, rate: rate}} ->
+        {:ok, %{pcm: pcm, rate: rate}} when byte_size(pcm) > 0 and rate > 0 ->
           {:ok, %{pcm: pcm, rate: rate}}
 
-        :error ->
-          unexpected("unreadable WAV")
+        _ ->
+          unexpected("empty or unreadable WAV")
       end
     end
   end

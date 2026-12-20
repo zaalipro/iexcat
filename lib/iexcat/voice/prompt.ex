@@ -10,19 +10,25 @@ defmodule Iexcat.Voice.Prompt do
   alias Iexcat.Sessions
   alias Iexcat.Sessions.Message
 
-  @base """
+  @voice """
   You are iexcat, a voice assistant. Everything you write is spoken aloud.
   Answer in short, natural spoken sentences. Don't use markdown, lists, headings, code blocks or emoji unless the user asks for them.
+  """
+  @text "You are iexcat, a conversational assistant. Reply in clear, concise text.\n"
+  @base """
   When the user asks you to remember something, or states a lasting preference or fact about the project, call save_memory with one short line.
   Call update_notes only when the user asks you to change the project notes, and pass the complete new notes.
   """
 
   @interrupted " [interrupted by the user]"
 
-  @spec system(Iexcat.Projects.Project.t(), Iexcat.Sessions.Session.t()) :: String.t()
-  def system(project, session) do
+  @spec system(Iexcat.Projects.Project.t(), Iexcat.Sessions.Session.t(), :voice | :text) ::
+          String.t()
+  def system(project, session, mode \\ :voice) do
+    intro = if mode == :text, do: @text, else: @voice
+
     [
-      String.trim(@base),
+      String.trim(intro <> @base),
       "## Project notes (AGENTS.md)\n" <> String.trim(Projects.read_notes(project)),
       "## Memory (MEMORY.md)\n" <> String.trim(Projects.read_memory(project)),
       if(present?(session.summary),

@@ -3,7 +3,7 @@
     id="app"
     class={[
       "app",
-      (!@pane_open or @session == nil) && "closed",
+      @session == nil && "no-session",
       @orb_state != :idle && "live"
     ]}
     phx-window-keydown={close_sheets()}
@@ -23,12 +23,25 @@
       id="talk"
       aria-label="Conversation"
       phx-hook="Voice"
+      data-settings-open={to_string(@live_action == :settings)}
       data-token={@voice_token}
       data-session-id={@session && @session.id}
       data-settings={@voice_settings}
     >
-      <div :if={@session} class="c-top">
-        <div class="c-title">
+      <div class="c-top">
+        <button
+          class="icon-btn"
+          id="rail-toggle"
+          phx-click="toggle_panel"
+          phx-value-panel="rail"
+          aria-expanded={to_string(@settings["panels"]["rail"])}
+          aria-controls="rail"
+          aria-label={if @settings["panels"]["rail"], do: "Hide projects", else: "Show projects"}
+          title={if @settings["panels"]["rail"], do: "Hide projects", else: "Show projects"}
+        >
+          <.icon name="hero-chevron-left" class="size-4" />
+        </button>
+        <div :if={@session} class="c-title">
           <form id="rename-session" phx-submit="rename_session">
             <input
               id="session-title"
@@ -44,24 +57,30 @@
           <small>{@project.name}</small>
         </div>
         <button
+          :if={@session}
           class="icon-btn"
           id="pane-toggle"
-          phx-click="toggle_pane"
-          aria-pressed={to_string(@pane_open)}
-          aria-label={if @pane_open, do: "Hide notes pane", else: "Show notes pane"}
+          phx-click="toggle_panel"
+          phx-value-panel="side"
+          aria-expanded={to_string(@settings["panels"]["side"])}
+          aria-controls="side"
+          aria-label={
+            if @settings["panels"]["side"], do: "Hide notes pane", else: "Show notes pane"
+          }
+          title={if @settings["panels"]["side"], do: "Hide notes pane", else: "Show notes pane"}
         >
-          <.glyph name="pane" />
+          <.icon name="hero-chevron-right" class="size-4" />
         </button>
       </div>
 
       <.phone_top project={@project} session={@session} title_rev={@title_rev} />
 
-      <div class="c-mid">
+      <div class={["c-mid", @chat_open && "chat-open"]}>
         <canvas
           id="orb"
           phx-hook="Orb"
           phx-update="ignore"
-          data-state={@orb_state}
+          data-state={if @orb_state == :chatting, do: :thinking, else: @orb_state}
           data-cols="15"
           data-cols-wide="17"
           role="button"
@@ -77,7 +96,23 @@
               {state_label(@orb_state)}
             <% end %>
           </div>
+          <div :if={@chat_open} id="chat-thread" role="log" aria-label="Conversation messages">
+            <div>
+              <p
+                :for={msg <- Enum.take(@transcript, -20)}
+                :if={msg.role in ["assistant", "user"]}
+                id={"chat-message-#{msg.id}"}
+                class={["chat-message", msg.role == "user" && "you"]}
+              >
+                <span class="sr-only">{msg.role}:</span><span class="chat-text">{msg.content}</span>
+              </p>
+              <p :if={@chat_progress != ""} class="chat-message" id="chat-progress">
+                <span class="chat-text">{@chat_progress}</span>
+              </p>
+            </div>
+          </div>
           <div
+            :if={!@chat_open}
             id="caption"
             class={["caption", @caption && @caption.role == :user && "you"]}
           >
@@ -105,13 +140,84 @@
       </div>
 
       <div :if={@session} class="c-bot">
-        <button class="round" id="mute" aria-pressed="false" aria-label="Mute microphone">
-          <.glyph name="mic" />
+        <button
+          class="round"
+          id="mute"
+          aria-pressed="false"
+          aria-label="Mute microphone"
+          title="Mute microphone"
+        >
+          <.icon name="hero-microphone" class="size-6" />
         </button>
-        <button class="round end" id="pause" aria-label="Pause conversation">
-          <.glyph name="stop" />
+        <button
+          class={["round", if(@orb_state == :idle, do: "start", else: "end")]}
+          id="pause"
+          aria-label={action_label(@orb_state)}
+          title={action_label(@orb_state)}
+        >
+          <.icon name="hero-play-solid" class="size-6 voice-play" />
+          <.icon name="hero-stop-solid" class="size-6 voice-stop" />
         </button>
+        <div
+          id="audio-devices"
+          phx-hook="AudioDevices"
+          phx-update="ignore"
+          data-microphone={@device["microphone"]}
+          data-speaker={@device["speaker"]}
+        >
+          <button
+            id="device-toggle"
+            class="round"
+            title="Audio devices"
+            aria-label="Audio devices"
+            aria-controls="device-panel"
+            aria-expanded="false"
+          >
+            <.icon name="hero-adjustments-horizontal" class="size-6" />
+          </button>
+          <section id="device-panel" aria-label="Audio devices" hidden>
+            <.input
+              :for={{name, label} <- [{"microphone", "Microphone"}, {"speaker", "Speaker"}]}
+              id={"#{name}-device"}
+              name={name}
+              type="select"
+              label={label}
+              value=""
+              options={[{"System default", ""}]}
+              class="device-select"
+            />
+            <button id="allow-devices" type="button" class="txt-btn" hidden>
+              Allow microphone to list devices
+            </button>
+            <button id="allow-speaker" type="button" class="txt-btn" hidden>Choose another speaker</button>
+            <p id="device-status" role="status"></p>
+          </section>
+        </div>
       </div>
+      <.form
+        :if={@session}
+        for={@chat_form}
+        id="chat-form"
+        class="chat-form"
+        method="post"
+        phx-update="ignore"
+      >
+        <.input
+          field={@chat_form[:text]}
+          id="chat-input"
+          type="textarea"
+          class="chat-input"
+          rows="1"
+          required
+          maxlength="8000"
+          placeholder="Type a message…"
+          aria-label="Message"
+          title="Enter to send, Shift+Enter for a new line"
+        />
+        <button type="submit" id="chat-send" aria-label="Send message" title="Send message">
+          <.icon name="hero-arrow-up" class="size-5" />
+        </button>
+      </.form>
     </main>
 
     <.side_pane
@@ -148,6 +254,8 @@
       :if={@live_action == :settings}
       module={IexcatWeb.SettingsComponent}
       id="settings"
+      settings={@settings}
+      speaker={@device["speaker"]}
       host={@host}
       close_to={if @session, do: ~p"/s/#{@session.id}", else: ~p"/"}
     />

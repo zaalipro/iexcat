@@ -1,27 +1,13 @@
-// phx-hook="Voice" on <main id="talk" data-token data-session-id data-settings>.
-//
-// The first orb tap creates the one AudioContext, opens the mic once
-// (getUserMedia), starts Silero VAD (self-hosted under /vad/) on the same
-// stream and joins "voice:<session>". The capture worklet turns the mic into
-// 20 ms frames of 16 kHz PCM16; a 300 ms ring of them is kept as pre-roll.
-// A turn starts once the VAD has heard 250 ms of speech: the pre-roll and the
-// frames since the speech began are sent, then frames stream until it ends.
-//
-// The LiveView renders the state line, captions and toasts; this hook only
-// overrides the state line's text (Muted, playful lines) through data-say,
-// and writes errors and hints into #voice-note.
-
 import {Socket} from "phoenix"
-// Only the real-time VAD: the package index also pulls in the full ONNX runtime.
 import {MicVAD} from "@ricky0123/vad-web/dist/real-time-vad"
 import {createPlayer} from "./player"
+import {conversationOutput, openMicrophone} from "./audio_devices"
+import {bindShortcuts} from "./shortcuts"
 
 const THRESHOLD = {low: 0.8, normal: 0.6, high: 0.4}
 const PRE_ROLL = 15
 const PLAYFUL = ["let him cook…", "hold up, wait…", "deep thinking…", "cooking in the dark…"]
 const ECHO_HINT = "Headphones work best. Speakers can make me hear myself."
-const ECHO_KEY = "iexcat:echo-hint"
-const MIC = {echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1}
 
 function vadOptions({sensitivity, wait_ms}) {
   const positive = THRESHOLD[sensitivity] ?? THRESHOLD.normal
@@ -44,245 +30,414 @@ export const Voice = {
   mounted() {
     this.settings = JSON.parse(this.el.dataset.settings || "{}")
     this.state = "idle"
+    this.currentSession = this.el.dataset.sessionId
     this.muted = false
     this.micLevel = 0
-    this.ring = []
-    this.pending = null
-    this.streaming = false
-    this.ignored = false
+    this.clearSpeech()
 
-    this.onClick = e => {
+    this.events = new AbortController()
+    const {signal} = this.events
+    bindShortcuts(this, signal)
+    this.el.addEventListener("click", e => {
+      // A pointer-focused Play button would eat Space and start continuous recording on keyup.
+      if (e.detail > 0) e.target.closest("#orb, #pause, #mute, #device-toggle")?.blur()
       if (e.target.closest("#orb")) this.tap()
       else if (e.target.closest("#mute")) this.toggleMute()
-      else if (e.target.closest("#pause")) this.pause()
-    }
-    this.onKey = e => {
+      else if (e.target.closest("#pause")) this.toggleVoice()
+    }, {signal})
+    this.el.addEventListener("submit", e => {
+      if (e.target.id !== "chat-form") return
+      e.preventDefault()
+      this.sendText(e.target)
+    }, {signal})
+    this.el.addEventListener("keydown", e => {
+      if (e.isComposing || e.keyCode === 229) return
+      if (e.target.id === "chat-input" && e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault()
+        if (!e.repeat) e.target.form.requestSubmit()
+      }
       if (e.target.id === "orb" && (e.key === "Enter" || e.key === " ")) {
         e.preventDefault()
-        this.tap()
+        if (!e.repeat) this.tap()
       }
-    }
-    this.onVisible = () => {
-      if (!document.hidden && this.ctx && this.ctx.state !== "running") this.ctx.resume()
-    }
-    this.el.addEventListener("click", this.onClick)
-    this.el.addEventListener("keydown", this.onKey)
-    document.addEventListener("visibilitychange", this.onVisible)
+    }, {signal})
+    navigator.mediaDevices?.addEventListener("devicechange", () => {
+      if (this.audio && this.settings.speaker) this.routeSpeaker(this.audio, true)
+    }, {signal})
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && this.audio) this.audio.ctx.resume().catch(() => {})
+    }, {signal})
   },
 
   updated() {
+    const previous = this.settings
     this.settings = JSON.parse(this.el.dataset.settings || "{}")
-    if (this.vad) this.vad.setOptions(vadOptions(this.settings))
-    if (this.channel && this.el.dataset.sessionId !== this.sessionId) this.leave()
+    this.capture?.vad?.setOptions(vadOptions(this.settings))
+    if (this.el.dataset.sessionId !== this.currentSession) {
+      this.leave()
+      this.currentSession = this.el.dataset.sessionId
+      const form = this.el.querySelector("#chat-form")
+      if (form) {
+        form.reset()
+        form.querySelector("button").disabled = false
+      }
+      this.note("")
+    } else {
+      if (this.settings.speaker !== previous.speaker) this.deviceChanged("speaker")
+      if (this.settings.microphone !== previous.microphone) this.deviceChanged("microphone")
+    }
     this.label()
+    this.syncControls()
   },
 
   destroyed() {
-    this.el.removeEventListener("click", this.onClick)
-    this.el.removeEventListener("keydown", this.onKey)
-    document.removeEventListener("visibilitychange", this.onVisible)
-    clearInterval(this.playTimer)
-    clearTimeout(this.playTimer)
-    this.shutdown()
+    this.events.abort()
+    this.leave()
+    this.socket?.disconnect()
+    clearTimeout(this.noteTimer)
   },
 
-  // Releases the mic, audio and socket; the next tap starts from scratch.
-  shutdown() {
-    cancelAnimationFrame(this.raf)
-    if (this.vad) this.vad.destroy().catch(() => {})
-    if (this.stream) this.stream.getTracks().forEach(t => t.stop())
-    if (this.socket) this.socket.disconnect()
-    if (this.ctx) this.ctx.close().catch(() => {})
-    this.vad = this.stream = this.socket = this.channel = this.ctx = null
-    this.state = "idle"
+  connect() {
+    if (!this.socket) {
+      this.socket = new Socket("/socket", {params: () => ({token: this.el.dataset.token})})
+      this.socket.connect()
+    }
+    if (!this.channel) this.join()
   },
 
-  // Orb: idle -> start, speaking -> interrupt, otherwise -> pause.
+  sendText(form) {
+    const input = form.querySelector("textarea")
+    const button = form.querySelector("button")
+    const text = input.value.trim()
+    if (!text || button.disabled) return
+    if (this.mode && (this.mode !== "continuous" || !this.started)) {
+      return this.note("Finish starting voice mode or push-to-talk before sending.", 6000)
+    }
+    this.note("")
+    this.connect()
+    const channel = this.channel
+    button.disabled = true
+    const finish = error => {
+      if (this.channel !== channel) return
+      button.disabled = false
+      if (error) this.note(error, 10000)
+      else if (input.value.trim() === text) input.value = ""
+    }
+    channel.push("text", {text, audio_response: this.mode === "continuous" && this.started === true})
+      .receive("ok", () => finish())
+      .receive("error", ({reason}) => finish(reason || "Could not send this message."))
+      .receive("timeout", () => finish("No confirmation. Check the transcript before resending."))
+  },
+
   tap() {
-    if (!this.el.dataset.sessionId) return
-    if (!this.ctx) return this.begin()
-    // iOS leaves the context "interrupted" after a call or backgrounding and
-    // may only resume it inside a user gesture.
-    if (this.ctx.state !== "running") this.ctx.resume()
-    if (!this.channel) return this.join(true)
-
-    if (this.state === "idle") this.channel.push("start")
-    else if (this.state === "speaking") this.interrupt()
-    else this.pause()
+    if (this.state === "speaking" && this.audio && this.started) {
+      this.audio.ctx.resume().catch(() => {})
+      return this.interrupt()
+    }
+    this.toggleVoice()
   },
 
-  // Runs inside the first tap, so the AudioContext may start.
-  begin() {
-    this.ctx = new AudioContext()
-    this.ctx.resume()
-    this.player = createPlayer(this.ctx)
-    this.player.onSentencePlayed((turn, idx) => {
-      if (this.channel) this.channel.push("played", {turn, idx})
+  toggleVoice() {
+    if (this.mode || this.state === "chatting") this.pause()
+    else this.begin("continuous")
+  },
+
+  begin(mode) {
+    if (!this.currentSession || this.mode || this.stopping || this.state === "chatting") return
+    if (mode === "ptt" && this.muted) {
+      this.note("Unmute the microphone to use push-to-talk.", 6000)
+      return
+    }
+    this.note("")
+    try {
+      const ctx = new AudioContext()
+      const output = conversationOutput(ctx)
+      const player = createPlayer(ctx, output.destination)
+      const audio = this.audio = {ctx, output, player}
+      player.onSentencePlayed((turn, idx) => {
+        if (this.audio === audio && this.channel?.canPush()) this.channel.push("played", {turn, idx})
+      })
+      this.mode = mode
+      this.started = false
+      this.connect()
+      ctx.resume().catch(() => {})
+      this.routeSpeaker(audio)
+      this.startMic(audio)
+      this.tick()
+      this.syncControls()
+      this.label()
+    } catch {
+      this.pause()
+      this.note("Audio is unavailable in this browser.", 8000)
+    }
+  },
+
+  routeSpeaker(audio, checkDevice = false) {
+    const wanted = this.settings.speaker
+    audio.route = (audio.route || Promise.resolve()).then(async () => {
+      if (this.audio !== audio || wanted !== this.settings.speaker) return
+      if (!checkDevice && audio.sink === wanted) return
+      try {
+        await audio.output.route(wanted)
+        audio.sink = wanted
+        this.startIfReady()
+      } catch {
+        if (this.audio !== audio || wanted !== this.settings.speaker) return
+        this.pause()
+        this.note("Could not use that speaker. Reconnect it or pick another output in Audio devices.", 10000)
+      }
     })
-    // Read on every (re)connect: the token expires after a day, and the
-    // LiveView renders a fresh one whenever it remounts.
-    this.socket = new Socket("/socket", {params: () => ({token: this.el.dataset.token})})
-    this.socket.connect()
-    this.join(true)
-    this.tick()
-    const ctx = this.ctx
-    this.startMic(ctx).catch(error => {
-      if (this.ctx !== ctx) return
-      console.error(`Microphone failed: ${error.name}: ${error.message}\n${error.stack}`)
-      this.shutdown()
+  },
+
+  async startMic(audio) {
+    const capture = this.capture = {device: this.settings.microphone}
+    const current = () => this.capture === capture && this.audio === audio
+    const readStream = async () => {
+      if (!current()) throw new Error("Capture ended")
+      const stream = await openMicrophone(capture.device)
+      if (!current()) {
+        stream.getTracks().forEach(track => track.stop())
+        throw new Error("Capture ended")
+      }
+      capture.stream = stream
+      for (const track of stream.getAudioTracks()) {
+        track.enabled = this.canRecord()
+        track.addEventListener("ended", () => {
+          if (!current()) return
+          this.pause()
+          this.note("Microphone disconnected. Reconnect it or choose another input.", 10000)
+        }, {once: true})
+      }
+      return stream
+    }
+    let vad
+    try {
+      await audio.ctx.audioWorklet.addModule("/assets/js/capture_worklet.js")
+      if (!current()) return
+      if (this.mode === "continuous") {
+        vad = await MicVAD.new({
+          model: "v5",
+          baseAssetPath: "/vad/",
+          onnxWASMBasePath: "/vad/",
+          audioContext: audio.ctx,
+          startOnLoad: false,
+          getStream: readStream,
+          pauseStream: async () => {},
+          resumeStream: async stream => stream,
+          onSpeechStart: () => { if (current()) this.speechStart() },
+          onSpeechRealStart: () => { if (current()) this.speechConfirmed() },
+          onSpeechEnd: () => { if (current()) this.speechEnd() },
+          onVADMisfire: () => { if (current()) { this.pending = null; this.ignored = false } },
+          ...vadOptions(this.settings),
+        })
+        if (!current()) return
+        await vad.start()
+      } else {
+        await readStream()
+      }
+      if (!current()) return
+      capture.node = new AudioWorkletNode(audio.ctx, "capture")
+      capture.node.port.onmessage = ({data}) => { if (current()) this.frame(data) }
+      capture.source = audio.ctx.createMediaStreamSource(capture.stream)
+      capture.source.connect(capture.node)
+      capture.node.connect(audio.ctx.destination)
+      capture.vad = vad
+      capture.ready = true
+      if (this.mode === "continuous") this.echoHint(capture.stream)
+      this.el.querySelector("#audio-devices")?.dispatchEvent(new Event("audio-devices-refresh"))
+      this.startIfReady()
+      this.syncMic()
+    } catch (error) {
+      if (!current()) return
+      this.pause()
       this.note(
-        error.name === "NotFoundError"
-          ? "Connect a microphone, then tap the orb again."
-          : "Allow the microphone for this site, then tap the orb again."
+        ["NotFoundError", "OverconstrainedError"].includes(error.name)
+          ? "Microphone unavailable. Reconnect it or choose another input in Audio devices."
+          : error.name === "NotAllowedError"
+            ? "Allow microphone access for this site, then try again."
+            : "Could not start the microphone. Check your device and try again.",
+        10000
       )
-    })
+    } finally {
+      if (vad && !current() && capture.vad !== vad) this.destroyVad(vad)
+    }
   },
 
-  // The VAD model loads first, so it is ready before the mic gives audio.
-  // `ctx` tells whether the hook was shut down (destroyed, or the session
-  // left the page) while a step was pending: then the mic is released.
-  async startMic(ctx) {
-    const stale = () => this.ctx !== ctx
-    const vad = await MicVAD.new({
-      model: "v5",
-      baseAssetPath: "/vad/",
-      onnxWASMBasePath: "/vad/",
-      audioContext: this.ctx,
-      startOnLoad: false,
-      getStream: async () => {
-        const stream = await navigator.mediaDevices.getUserMedia({audio: MIC})
-        if (stale()) {
-          stream.getTracks().forEach(t => t.stop())
-          throw new Error("The voice client was closed")
-        }
-        return (this.stream = stream)
-      },
-      pauseStream: async () => {},
-      resumeStream: async stream => stream,
-      onSpeechStart: () => this.speechStart(),
-      onSpeechRealStart: () => this.speechConfirmed(),
-      onSpeechEnd: () => this.speechEnd(),
-      onVADMisfire: () => {
-        this.pending = null
-        this.ignored = false
-      },
-      ...vadOptions(this.settings),
-    })
-    if (stale()) return
-    this.vad = vad
-    await vad.start()
+  destroyVad(vad) {
+    // MicVAD's destroy requires a completed start; release the model if startup ended earlier.
+    vad.destroy().catch(() => vad.model.release()).catch(() => {})
+  },
 
-    await ctx.audioWorklet.addModule("/assets/js/capture_worklet.js")
-    if (stale()) return
-    const capture = new AudioWorkletNode(this.ctx, "capture")
-    capture.port.onmessage = ({data}) => this.frame(data)
-    this.ctx.createMediaStreamSource(this.stream).connect(capture)
-    capture.connect(this.ctx.destination)
+  releaseMic() {
+    const capture = this.capture
+    this.capture = null
+    if (!capture) return
+    capture.stream?.getTracks().forEach(track => track.stop())
+    capture.source?.disconnect()
+    if (capture.node) {
+      capture.node.port.onmessage = null
+      capture.node.disconnect()
+    }
+    if (capture.vad) this.destroyVad(capture.vad)
+    this.micLevel = 0
+    this.clearSpeech()
+  },
 
-    this.echoHint()
+  deviceChanged(kind) {
+    const {audio} = this
+    if (!audio) return
+    if (kind === "speaker") return this.routeSpeaker(audio)
+    if (this.mode === "ptt") return this.pause()
+    if (this.mode !== "continuous") return
+    this.speechEnd()
+    this.releaseMic()
+    this.startMic(audio)
+  },
+
+  startIfReady() {
+    if (this.started || !this.capture?.ready || this.audio?.sink !== this.settings.speaker || !this.channel?.canPush()) return
+    this.started = true
+    this.channel.push(this.mode === "ptt" ? "ptt_start" : "start")
     this.syncMic()
+    this.label()
   },
 
-  join(start) {
-    this.sessionId = this.el.dataset.sessionId
-    const channel = this.socket.channel(`voice:${this.sessionId}`)
-    channel.on("state", ({state}) => this.setState(state))
-    channel.on("audio", buffer => this.audio(buffer))
-    channel.on("sentence_done", ({turn, idx}) => this.player.done(turn, idx))
-    channel.on("error", ({text}) => this.note(text, 10000))
+  endHold() {
+    if (this.mode !== "ptt") return
+    this.releaseMic()
+    if (this.started && this.channel?.canPush()) {
+      this.mode = "ptt-reply"
+      this.channel.push("turn_end")
+    } else {
+      this.closeAudio()
+    }
+  },
+
+  join() {
+    const channel = this.channel = this.socket.channel(`voice:${this.currentSession}`)
+    const active = () => this.channel === channel
+    channel.on("state", ({state}) => { if (active()) this.setState(state) })
+    channel.on("audio", buffer => { if (active()) this.playAudio(buffer) })
+    channel.on("sentence_done", ({turn, idx}) => { if (active()) this.audio?.player.done(turn, idx) })
+    channel.on("error", ({text}) => { if (active()) this.note(text, 10000) })
     channel.on("taken_over", () => {
+      if (!active()) return
       this.leave()
       this.note("Opened on another device")
     })
-    // Runs again on every rejoin: take the server's state and turn. The
-    // server goes idle when the connection drops, so a client that was live
-    // starts it again.
+    channel.onError(() => {
+      if (!active()) return
+      this.stopping = false
+      this.started = false
+      this.clearSpeech()
+      this.audio?.player.stop()
+      if (this.mode !== "continuous") this.closeAudio()
+      this.syncMic()
+    })
     channel.join()
       .receive("ok", ({state, turn}) => {
-        const resume = start || this.state !== "idle"
-        this.streaming = false
-        this.pending = null
-        this.player.stop(turn + 1)
-        this.setState(state)
-        if (resume && state === "idle") channel.push("start")
-        start = false
+        if (!active()) return
+        this.audio?.player.stop(turn + 1)
+        this.setState(state, true)
+        this.startIfReady()
       })
-      .receive("error", () => this.note("This session is gone. Pick another one."))
-    this.channel = channel
+      .receive("error", () => {
+        if (!active()) return
+        if (!this.mode) return
+        this.closeAudio()
+        this.note("This session is gone. Pick another one.")
+      })
   },
 
   leave() {
-    if (this.channel) this.channel.leave()
+    const channel = this.channel
     this.channel = null
+    channel?.leave()
+    this.stopping = false
     this.setState("idle")
   },
 
+  closeAudio() {
+    const audio = this.audio
+    this.mode = null
+    this.started = false
+    this.audio = null
+    this.releaseMic()
+    cancelAnimationFrame(this.raf)
+    if (audio) {
+      audio.player.stop()
+      audio.output.close()
+      audio.ctx.close().catch(() => {})
+    }
+    this.syncControls()
+    this.label()
+  },
+
   pause() {
-    if (!this.channel) return
-    this.player.stop()
-    this.channel.push("pause")
+    const shouldStop = this.started || this.state === "chatting"
+    this.closeAudio()
+    if (shouldStop && this.channel?.canPush()) {
+      this.stopping = true
+      this.channel.push("pause")
+    }
   },
 
   interrupt() {
-    this.player.stop()
-    this.channel.push("interrupt")
+    this.audio?.player.stop()
+    this.channel?.push("interrupt")
   },
 
   toggleMute() {
     this.muted = !this.muted
-    const button = document.getElementById("mute")
-    if (button) {
-      this.js().setAttribute(button, "aria-pressed", String(this.muted))
-      this.js().setAttribute(button, "aria-label", this.muted ? "Unmute microphone" : "Mute microphone")
-    }
+    if (this.muted && this.mode === "ptt") this.pause()
+    if (this.muted) this.speechEnd()
     this.syncMic()
+    this.syncControls()
     this.label()
   },
 
-  setState(state) {
+  setState(state, joining = false) {
     const previous = this.state
     this.state = state
-    // The server only goes back to listening once every sentence was played,
-    // or after dropping the reply; either way, audio still on its way is stale.
-    if ((state === "idle" || state === "listening") && this.player) this.player.stop()
+    if (state === "idle") {
+      this.stopping = false
+      if (!joining && this.started) this.closeAudio()
+    } else if (state === "chatting" && this.mode && !this.started) {
+      this.closeAudio()
+    }
+    if (state === "idle" || state === "listening") this.audio?.player.stop()
     this.playful(previous, state)
     this.syncMic()
+    this.syncControls()
     if (previous === "speaking" && state === "listening" && this.ignored) this.restartVad()
   },
 
-  // Speech ignored while the assistant spoke can run past its last word. The
-  // VAD reports a speech start once per segment, so end that segment: if the
-  // user keeps talking, a new one opens (with its pre-roll) and becomes a turn.
   restartVad() {
     this.ignored = false
-    const vad = this.vad
+    const capture = this.capture
+    const vad = capture?.vad
     if (!vad || !vad.listening) return
     vad.pause().then(() => {
-      if (this.vad === vad) this.syncMic()
-    })
+      if (this.capture === capture) return vad.start()
+    }).catch(() => {})
   },
 
-  // Frames flow, and the VAD runs, only in a live, unmuted session.
-  live() {
-    return !!this.channel && this.channel.canPush() && !this.muted && this.state !== "idle"
+  canRecord() {
+    return this.started && !this.muted && this.channel?.canPush() &&
+      (this.mode === "ptt" ? this.state === "listening" :
+        this.mode === "continuous" && !["idle", "chatting"].includes(this.state))
   },
 
   syncMic() {
-    if (!this.vad || !this.stream) return
-    if (this.live()) {
-      if (!this.vad.listening) this.vad.start()
-    } else if (this.vad.listening) {
-      this.vad.pause()
-      this.speechEnd()
-      this.ring = []
-    }
+    const enabled = !!this.canRecord()
+    this.capture?.stream?.getAudioTracks().forEach(track => { track.enabled = enabled })
+    if (!enabled) this.clearSpeech()
   },
 
   frame(buffer) {
-    const pcm = new Int16Array(buffer)
-    this.micLevel = Math.min(1, rms(pcm) * 5)
-    if (!this.live()) return
-    if (this.streaming) this.channel.push("audio", buffer)
+    if (!this.canRecord()) return
+    this.micLevel = Math.min(1, rms(new Int16Array(buffer)) * 5)
+    if (this.mode === "ptt" || this.streaming) this.channel.push("audio", buffer)
     else if (this.pending) this.pending.push(buffer)
     else {
       this.ring.push(buffer)
@@ -291,13 +446,11 @@ export const Voice = {
   },
 
   speechStart() {
-    if (this.live() && !this.streaming) this.pending = this.ring.splice(0)
+    if (this.canRecord() && !this.streaming) this.pending = this.ring.splice(0)
   },
 
-  // 250 ms of speech: a real turn. While the assistant speaks it interrupts
-  // only when interrupt by voice is on; otherwise the speech is ignored.
   speechConfirmed() {
-    if (!this.pending || !this.live()) return
+    if (!this.pending || !this.canRecord()) return
     if (this.state === "speaking") {
       if (!this.settings.interrupt_by_voice) {
         this.pending = null
@@ -313,31 +466,54 @@ export const Voice = {
   },
 
   speechEnd() {
-    if (this.streaming && this.channel) this.channel.push("turn_end")
+    if (this.streaming && this.channel?.canPush()) this.channel.push("turn_end")
+    this.clearSpeech()
+  },
+
+  clearSpeech() {
     this.streaming = false
     this.pending = null
     this.ignored = false
+    this.ring = []
   },
 
-  // <<turn::32, idx::16, rate::32, pcm16le::binary>>
-  audio(buffer) {
+  playAudio(buffer) {
+    if (!this.audio) return
     const head = new DataView(buffer, 0, 10)
     const pcm = new Int16Array(buffer, 10, (buffer.byteLength - 10) >> 1)
-    this.player.enqueue(head.getUint32(0), head.getUint16(4), head.getUint32(6), pcm)
+    this.audio.player.enqueue(head.getUint32(0), head.getUint16(4), head.getUint32(6), pcm)
   },
 
   tick() {
-    const orb = document.getElementById("orb")
+    const orb = this.el.querySelector("#orb")
     let level = 0
-    if (this.state === "speaking") level = this.player.level()
+    if (this.state === "speaking") level = this.audio?.player.level() ?? 0
     else if (this.state === "listening" && !this.muted) level = this.micLevel
-    if (orb && orb.orb) orb.orb.setLevel(level)
+    orb?.orb?.setLevel(level)
     this.raf = requestAnimationFrame(() => this.tick())
+  },
+
+  syncControls() {
+    const button = this.el.querySelector("#pause")
+    const mute = this.el.querySelector("#mute")
+    if (button) {
+      const active = !!this.mode || this.state === "chatting"
+      const label = this.state === "chatting" ? "Stop reply" : active ? "Stop voice mode" : "Start voice mode"
+      button.classList.toggle("start", !active)
+      button.classList.toggle("end", active)
+      button.setAttribute("aria-label", label)
+      button.title = label
+    }
+    if (mute) {
+      const label = this.muted ? "Unmute microphone" : "Mute microphone"
+      mute.setAttribute("aria-pressed", String(this.muted))
+      mute.setAttribute("aria-label", label)
+      mute.title = label
+    }
   },
 
   playful(previous, state) {
     clearInterval(this.playTimer)
-    clearTimeout(this.playTimer)
     this.playLine = null
     if (this.settings.playful && state === "thinking") {
       let i = 0
@@ -356,31 +532,27 @@ export const Voice = {
     this.label()
   },
 
-  // data-say replaces the state line's text (see app.css); it survives patches.
   label() {
-    const line = document.getElementById("state-line")
+    const line = this.el.querySelector("#state-line")
     if (!line) return
-    const text = this.muted && this.ctx ? "Muted" : this.playLine
+    const text = this.mode && !this.started ? "Getting microphone ready…"
+      : this.muted && this.mode === "continuous" ? "Muted" : this.playLine
     if (text) this.js().setAttribute(line, "data-say", text)
     else this.js().removeAttribute(line, "data-say")
   },
 
   note(text, ms) {
-    const el = document.getElementById("voice-note")
+    const el = this.el.querySelector("#voice-note")
     if (!el) return
     clearTimeout(this.noteTimer)
     el.textContent = text || ""
     if (ms) this.noteTimer = setTimeout(() => { el.textContent = "" }, ms)
   },
 
-  // Once per device, on a laptop-width layout without a headset. The mic's
-  // label is the headset check: enumerateDevices() can block WebKit's main
-  // thread for many seconds.
-  echoHint() {
-    if (localStorage.getItem(ECHO_KEY) || !matchMedia("(min-width: 1024px)").matches) return
-    localStorage.setItem(ECHO_KEY, "1")
-    const mic = this.stream.getAudioTracks()[0]
-    if (mic && /head(set|phone)|earphone|airpods|buds/i.test(mic.label)) return
+  echoHint(stream) {
+    if (this.settings.echo_hint || !matchMedia("(min-width: 1024px)").matches) return
+    this.pushEvent("echo_hint_seen", {}, () => {})
+    if (/head(set|phone)|earphone|airpods|buds/i.test(stream.getAudioTracks()[0]?.label)) return
     this.note(ECHO_HINT, 8000)
   },
 }

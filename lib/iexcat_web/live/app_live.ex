@@ -18,13 +18,16 @@ defmodule IexcatWeb.AppLive do
   alias Iexcat.{Auth, Projects, Sessions, Settings}
 
   @tabs %{"notes" => :notes, "memory" => :memory, "transcript" => :transcript}
-  @orb_states [:idle, :listening, :thinking, :speaking]
+  @orb_states [:idle, :listening, :thinking, :speaking, :chatting]
   @toast_ms 2_600
 
   @impl true
-  def mount(_params, _session, socket) do
+  def mount(_params, session, socket) do
+    if connected?(socket), do: Phoenix.PubSub.subscribe(Iexcat.PubSub, "settings")
+
     {:ok,
      assign(socket,
+       device_id: Map.fetch!(session, "device_id"),
        projects: [],
        project: nil,
        sessions: [],
@@ -32,10 +35,12 @@ defmodule IexcatWeb.AppLive do
        notes: "",
        memory: "",
        transcript: [],
-       pane_open: true,
        pane_tab: :notes,
        orb_state: :idle,
        caption: nil,
+       chat_open: false,
+       chat_progress: "",
+       chat_form: to_form(%{"text" => ""}, as: :chat),
        toast: nil,
        voice_token: Phoenix.Token.sign(IexcatWeb.Endpoint, "voice", %{gen: Auth.generation()}),
        voice_settings: "{}",
@@ -160,13 +165,33 @@ defmodule IexcatWeb.AppLive do
      save_file(socket, "memory", memory, Projects.read_memory(p), &Projects.write_memory(p, &1))}
   end
 
-  def handle_event("toggle_pane", _params, socket) do
-    {:noreply, update(socket, :pane_open, &(!&1))}
+  def handle_event("tab", %{"tab" => tab}, socket) when is_map_key(@tabs, tab) do
+    {:noreply, assign(socket, pane_tab: Map.fetch!(@tabs, tab))}
   end
 
-  def handle_event("tab", %{"tab" => tab}, socket) when is_map_key(@tabs, tab) do
-    {:noreply, assign(socket, pane_tab: Map.fetch!(@tabs, tab), pane_open: true)}
+  def handle_event("toggle_panel", %{"panel" => panel}, socket) when panel in ~w(rail side) do
+    :ok = Settings.toggle_panel(panel)
+    {:noreply, socket}
   end
+
+  def handle_event("save_shortcut", %{"action" => action, "binding" => binding}, socket) do
+    preference_reply(socket, Settings.save_shortcut(action, binding))
+  end
+
+  def handle_event("reset_shortcuts", _, socket) do
+    preference_reply(socket, Settings.reset_shortcuts())
+  end
+
+  def handle_event("save_device", %{"kind" => kind, "value" => value}, socket) do
+    preference_reply(socket, Settings.save_device(socket.assigns.device_id, kind, value))
+  end
+
+  def handle_event("echo_hint_seen", _, socket) do
+    preference_reply(socket, Settings.save_device(socket.assigns.device_id, "echo_hint", true))
+  end
+
+  defp preference_reply(socket, :ok), do: {:reply, %{ok: true}, socket}
+  defp preference_reply(socket, {:error, reason}), do: {:reply, %{error: reason}, socket}
 
   @impl true
   def handle_info(
@@ -180,8 +205,25 @@ defmodule IexcatWeb.AppLive do
   end
 
   def handle_info({:state, state}, socket) when state in @orb_states do
-    socket = socket |> assign(orb_state: state) |> refresh_session()
+    chat_open = state == :chatting or (state == :idle and socket.assigns.chat_open)
+
+    socket =
+      socket
+      |> assign(orb_state: state, chat_open: chat_open, chat_progress: "")
+      |> refresh_session()
+
     {:noreply, if(state == :idle, do: assign(socket, caption: nil), else: socket)}
+  end
+
+  def handle_info(
+        {:text_delta, id, delta},
+        %{assigns: %{session: %{id: id}, orb_state: :chatting}} = socket
+      ) do
+    {:noreply, update(socket, :chat_progress, &(&1 <> delta))}
+  end
+
+  def handle_info({:text_fallback, id}, %{assigns: %{session: %{id: id}}} = socket) do
+    {:noreply, assign(socket, chat_open: true)}
   end
 
   def handle_info({:caption, role, text, _final?}, socket) do
@@ -198,8 +240,15 @@ defmodule IexcatWeb.AppLive do
     {:noreply, assign(socket, toast: %{toast | on: false})}
   end
 
-  # Settings saved a provider key.
-  def handle_info({:secrets_changed}, socket), do: {:noreply, refresh_shell(socket)}
+  def handle_info({:settings_changed}, socket), do: {:noreply, refresh_settings(socket)}
+
+  def handle_info({:secrets_changed, name, source}, socket) do
+    if source != self() and socket.assigns.live_action == :settings do
+      send_update(IexcatWeb.SettingsComponent, id: "settings", refresh_key: name)
+    end
+
+    {:noreply, assign(socket, direction: direction(socket.assigns.settings))}
+  end
 
   # Late messages from a project or session we just switched away from.
   def handle_info(_message, socket), do: {:noreply, socket}
@@ -253,23 +302,31 @@ defmodule IexcatWeb.AppLive do
   ## Loading
 
   defp refresh_shell(socket) do
+    socket |> assign(projects: Projects.list_projects()) |> refresh_settings()
+  end
+
+  defp refresh_settings(socket) do
+    settings = Settings.get()
+    device = Settings.device(settings, socket.assigns.device_id)
+
     assign(socket,
-      projects: Projects.list_projects(),
-      direction: direction(Settings.get()),
-      voice_settings: voice_settings()
+      settings: settings,
+      device: device,
+      direction: direction(settings),
+      voice_settings: voice_settings(settings, device)
     )
   end
 
   # The first setting a turn still needs, as a direction on the talk screen.
   defp direction(%{"ears" => ears, "brain" => brain, "mouth" => mouth}) do
     cond do
-      Settings.get_secret(ears["provider"]) == nil ->
+      Settings.keys(ears["provider"]) == [] ->
         "Add #{provider_key(ears["provider"])} key in Settings to start talking."
 
       (brain["base_url"] || "") == "" or (brain["model"] || "") == "" ->
         "Choose a Brain endpoint and model in Settings to start talking."
 
-      Settings.get_secret(mouth["provider"]) == nil ->
+      Settings.keys(mouth["provider"]) == [] ->
         "Add #{provider_key(mouth["provider"])} key in Settings so replies can be spoken."
 
       true ->
@@ -281,14 +338,18 @@ defmodule IexcatWeb.AppLive do
   defp provider_key("elevenlabs"), do: "an ElevenLabs"
 
   # What the browser voice client (assets/js/voice_hook.js) reads from data-settings.
-  defp voice_settings do
-    %{"turn" => turn, "look" => look} = Settings.get()
+  defp voice_settings(settings, device) do
+    turn = settings["turn"]
 
     JSON.encode!(%{
       sensitivity: turn["sensitivity"],
       wait_ms: turn["wait_ms"],
       interrupt_by_voice: turn["interrupt_by_voice"],
-      playful: look["playful"]
+      playful: settings["look"]["playful"],
+      shortcuts: settings["shortcuts"],
+      microphone: device["microphone"],
+      speaker: device["speaker"],
+      echo_hint: device["echo_hint"]
     })
   end
 
@@ -308,7 +369,9 @@ defmodule IexcatWeb.AppLive do
       page_title: session.title
     )
     |> then(fn s ->
-      if switched?, do: assign(s, orb_state: :idle, caption: nil, toast: nil), else: s
+      if switched?,
+        do: assign(s, orb_state: :idle, caption: nil, toast: nil, chat_open: false),
+        else: s
     end)
   end
 
@@ -362,8 +425,13 @@ defmodule IexcatWeb.AppLive do
 
   ## Template helpers
 
+  defp action_label(:idle), do: "Start voice mode"
+  defp action_label(:chatting), do: "Stop reply"
+  defp action_label(_state), do: "Stop voice mode"
+
   defp state_label(:listening), do: "Listening"
   defp state_label(:thinking), do: "Thinking"
+  defp state_label(:chatting), do: "Writing…"
   defp state_label(:speaking), do: "Speaking"
   defp state_label(:idle), do: "Tap to talk"
 end

@@ -42,8 +42,15 @@ defmodule Iexcat.Settings do
       "compact_prompt" =>
         "Summarize the conversation so far. Keep decisions, open questions, numbers and anything I asked you to remember. Drop small talk."
     },
-    "look" => %{"playful" => false}
+    "look" => %{"playful" => false},
+    "panels" => %{"rail" => true, "side" => true},
+    "shortcuts" => %{"hold" => "Space", "toggle" => "Alt+KeyV"},
+    "devices" => %{}
   }
+
+  @device_defaults %{"microphone" => "", "speaker" => "", "echo_hint" => false}
+  @max_devices 20
+  @binding ~r/\A(?:Ctrl\+)?(?:Alt\+)?(?:Shift\+)?(?:Meta\+)?(?!Unidentified|Escape|Tab|CapsLock|Control|Alt|Shift|Meta|Fn)[A-Za-z][A-Za-z0-9]*\z/
 
   @doc "Defaults deep-merged with stored settings."
   @spec get() :: map()
@@ -51,18 +58,101 @@ defmodule Iexcat.Settings do
 
   @doc "Stores `value` at `path` and broadcasts `{:settings_changed}` on \"settings\"."
   @spec put([String.t()], term()) :: :ok
-  def put(path, value) when is_list(path) and path != [] do
-    row = row()
-    update!(row, data: put_path(row.data, path, value))
-    Phoenix.PubSub.broadcast(Iexcat.PubSub, @topic, {:settings_changed})
-    :ok
+  def put(path, value) when is_list(path) and path != [], do: put_many([{path, value}])
+
+  def put_many([]), do: :ok
+
+  def put_many(changes) do
+    change_data(fn data ->
+      Enum.reduce(changes, data, fn {path, value}, acc -> put_path(acc, path, value) end)
+    end)
+  end
+
+  def toggle_panel(panel) when panel in ~w(rail side) do
+    change_data(fn data ->
+      open = get_in(data, ["panels", panel]) != false
+      put_path(data, ["panels", panel], not open)
+    end)
+  end
+
+  def reset_shortcuts, do: put(["shortcuts"], @defaults["shortcuts"])
+
+  def save_shortcut(action, binding)
+      when action in ~w(hold toggle) and is_binary(binding) and byte_size(binding) <= 80 do
+    if binding == "" or Regex.match?(@binding, binding) do
+      change_data(fn data ->
+        other = if action == "hold", do: "toggle", else: "hold"
+        shortcuts = Map.merge(@defaults["shortcuts"], data["shortcuts"] || %{})
+
+        if binding != "" and binding == shortcuts[other],
+          do: {:error, :duplicate},
+          else: put_path(data, ["shortcuts", action], binding)
+      end)
+    else
+      {:error, :invalid}
+    end
+  end
+
+  def save_shortcut(_, _), do: {:error, :invalid}
+
+  def device(settings, id) do
+    stored = settings["devices"][id] || %{}
+    Map.merge(@device_defaults, Map.take(stored, Map.keys(@device_defaults)))
+  end
+
+  def save_device(id, kind, value)
+      when is_binary(id) and
+             ((kind in ~w(microphone speaker) and is_binary(value) and byte_size(value) <= 1024) or
+                (kind == "echo_hint" and value == true)) do
+    change_data(fn data ->
+      devices = data["devices"] || %{}
+
+      updated =
+        Map.merge(devices[id] || %{}, %{
+          kind => value,
+          "updated" => System.system_time(:microsecond)
+        })
+
+      # Private browsing can issue a new device ID on every sign-in.
+      recent =
+        devices
+        |> Map.delete(id)
+        |> Enum.sort_by(fn {_, d} -> d["updated"] end, :desc)
+        |> Enum.take(@max_devices - 1)
+
+      Map.put(data, "devices", Map.put(Map.new(recent), id, updated))
+    end)
+  end
+
+  def save_device(_, _, _), do: {:error, :invalid}
+
+  defp change_data(fun) do
+    write({:settings_changed}, fn row ->
+      case fun.(row.data) do
+        {:error, _} = error ->
+          error
+
+        data ->
+          update!(row, data: data)
+          :ok
+      end
+    end)
+  end
+
+  # A phone and laptop can edit different fields of the same JSON row at once.
+  # Acquire SQLite's write lock before reading, and notify only after commit.
+  defp write(event, fun) do
+    {:ok, result} = Repo.transaction(fn -> fun.(row()) end, mode: :immediate)
+    if result == :ok, do: Phoenix.PubSub.broadcast(Iexcat.PubSub, @topic, event)
+    result
   end
 
   @spec put_secret(String.t(), String.t()) :: :ok
   def put_secret(name, value) when name in @secret_names and is_binary(value) do
-    row = row()
-    update!(row, secrets: Map.put(row.secrets, name, Secrets.encrypt(value)))
-    :ok
+    write({:secrets_changed, name, self()}, fn row ->
+      update!(row, secrets: Map.put(row.secrets, name, Secrets.encrypt(value)))
+      :ok
+    end)
   end
 
   @spec get_secret(String.t()) :: String.t() | nil
@@ -116,28 +206,27 @@ defmodule Iexcat.Settings do
   @spec add_backup_key(String.t(), String.t()) :: :ok | {:error, :duplicate | :too_many}
   def add_backup_key(name, value) when name in @secret_names and is_binary(value) do
     value = String.trim(value)
-    backups = backup_keys(name)
 
-    cond do
-      value in keys(name) ->
-        {:error, :duplicate}
+    write({:secrets_changed, name, self()}, fn row ->
+      backups = backup_keys(name)
 
-      length(backups) >= @max_backups ->
-        {:error, :too_many}
-
-      true ->
-        put_backups(name, backups ++ [value])
-    end
+      cond do
+        value == get_secret(name) or value in backups -> {:error, :duplicate}
+        length(backups) >= @max_backups -> {:error, :too_many}
+        true -> put_backups(row, name, backups ++ [value])
+      end
+    end)
   end
 
   @doc "Removes the backup key at `index` (0 is the first backup)."
   @spec delete_backup_key(String.t(), non_neg_integer()) :: :ok
   def delete_backup_key(name, index) when name in @secret_names and is_integer(index) do
-    put_backups(name, List.delete_at(backup_keys(name), index))
+    write({:secrets_changed, name, self()}, fn row ->
+      put_backups(row, name, List.delete_at(backup_keys(name), index))
+    end)
   end
 
-  defp put_backups(name, keys) do
-    row = row()
+  defp put_backups(row, name, keys) do
     blobs = Enum.map(keys, &Secrets.encrypt/1)
     update!(row, secrets: Map.put(row.secrets, backup_name(name), blobs))
     :ok
@@ -152,7 +241,9 @@ defmodule Iexcat.Settings do
         nil -> ""
       end
 
-    prefix <> "••••" <> String.slice(secret, -4, 4)
+    if String.length(secret) <= String.length(prefix) + 4,
+      do: "••••",
+      else: prefix <> "••••" <> String.slice(secret, -4, 4)
   end
 
   @doc false

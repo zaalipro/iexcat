@@ -8,13 +8,16 @@ defmodule IexcatWeb.AuthController do
   def create(conn, params) do
     ip = conn.remote_ip |> :inet.ntoa() |> to_string()
 
-    cond do
-      not RateLimit.login_allowed?(ip) ->
-        conn
-        |> put_status(:too_many_requests)
-        |> render_login("Too many tries. Wait a minute and try again.")
+    case RateLimit.verify_login(ip, params["password"]) do
+      {:blocked, seconds} ->
+        wait = if seconds <= 60, do: "#{seconds} s", else: "#{ceil(seconds / 60)} minutes"
 
-      Auth.verify_password(params["password"] || "") ->
+        conn
+        |> put_resp_header("retry-after", Integer.to_string(seconds))
+        |> put_status(:too_many_requests)
+        |> render_login("Too many tries. Sign-in is blocked for this IP. Try again in #{wait}.")
+
+      :ok ->
         conn
         |> configure_session(renew: true)
         |> clear_session()
@@ -22,7 +25,7 @@ defmodule IexcatWeb.AuthController do
         |> put_session(:remember, params["remember"] in ["true", "on"])
         |> redirect(to: ~p"/")
 
-      true ->
+      :invalid ->
         render_login(conn, "That password didn't work.")
     end
   end

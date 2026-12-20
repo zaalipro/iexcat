@@ -3,8 +3,9 @@ defmodule Iexcat.Catalog do
   Model and voice lists for Settings, fetched with the stored keys and cached
   in ETS for 6 hours under `{kind, sha256(key)}`, so a new key gets fresh
   lists. Each key is cached on its own, and the stored keys are tried in
-  turn (`Iexcat.Keys`). Only successful answers are cached. ElevenLabs plan info is never
-  cached because it shows the characters left.
+  turn (`Iexcat.Keys`). Only successful lists are cached. Speech checks store
+  eligibility, never audio. ElevenLabs plan info is never cached because it
+  shows the characters left.
 
   The GenServer only owns the table; lookups and fetches run in the caller.
   """
@@ -90,19 +91,49 @@ defmodule Iexcat.Catalog do
   end
 
   @doc """
-  Speaks three characters with a Groq Mouth model to learn whether the
-  account may use it (Orpheus needs its terms accepted once in the Groq
-  console). Cached only once it works.
+  Settings probes a refused model again so accepting its terms can restore
+  speech immediately. Successful checks are reused for up to six hours.
   """
-  @spec groq_mouth_check(String.t()) :: {:ok, :works} | {:error, ProviderError.t()}
-  def groq_mouth_check(model) do
+  @spec groq_mouth_check(String.t(), String.t(), :probe | :recheck) ::
+          {:ok, :works} | {:error, ProviderError.t()}
+  def groq_mouth_check(model, voice \\ "autumn", purpose \\ :probe) do
     rotate("groq", fn key ->
-      cached({:groq_mouth, model}, key, fn ->
-        voice = List.first(Groq.voices(model)) || "autumn"
-
-        with {:ok, _audio} <- Groq.speak(key, "Hi.", model, voice), do: {:ok, :works}
-      end)
+      with {:ok, _} <- groq_speech(key, "Hi.", model, voice, purpose), do: {:ok, :works}
     end)
+  end
+
+  @doc "Skips recently refused speech requests for this key and model, not its backups."
+  @spec groq_speech(String.t(), String.t(), String.t(), String.t()) ::
+          {:ok, %{pcm: binary(), rate: integer()}} | {:error, ProviderError.t()}
+  def groq_speech(key, text, model, voice), do: groq_speech(key, text, model, voice, :reply)
+
+  defp groq_speech(key, text, model, voice, purpose) do
+    id = {{:groq_mouth, model}, :crypto.hash(:sha256, key)}
+    now = System.monotonic_time(:millisecond)
+
+    case :ets.lookup(@table, id) do
+      [{^id, {:works, ^voice}, at}] when purpose == :probe and now - at < @ttl_ms ->
+        {:ok, :works}
+
+      [{^id, :terms_required, at}] when purpose == :reply and now - at < 60_000 ->
+        {:error, %ProviderError{provider: :groq, kind: :terms_required}}
+
+      _ ->
+        result = Groq.speak(key, text, model, voice)
+
+        case result do
+          {:ok, _} ->
+            :ets.insert(@table, {id, {:works, voice}, now})
+
+          {:error, %ProviderError{kind: :terms_required}} ->
+            :ets.insert(@table, {id, :terms_required, now})
+
+          {:error, _} ->
+            :ets.delete(@table, id)
+        end
+
+        result
+    end
   end
 
   @doc "Drops every cached list of `kind`."

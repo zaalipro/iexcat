@@ -29,14 +29,36 @@ defmodule IexcatWeb.AuthControllerTest do
     assert get_session(conn, :auth_gen) == nil
   end
 
-  test "sixth attempt within a minute is refused", %{conn: conn} do
-    for _ <- 1..5 do
-      assert html_response(post(conn, ~p"/login", %{"password" => "wrong"}), 200) =~
-               "That password didn&#39;t work."
-    end
+  test "five failed sign-ins block only that IP, including a subsequent correct password", %{
+    conn: conn
+  } do
+    for _ <- 1..4, do: assert(post(conn, ~p"/login", %{"password" => "wrong"}).status == 200)
 
-    conn = post(conn, ~p"/login", %{"password" => "correct horse"})
-    assert html_response(conn, 429) =~ "Too many tries. Wait a minute and try again."
+    blocked = post(conn, ~p"/login", %{"password" => "wrong"})
+    assert html_response(blocked, 429) =~ "15 minutes"
+    assert ["900"] = get_resp_header(blocked, "retry-after")
+    refute get_session(blocked, :auth_gen)
+
+    retry = post(conn, ~p"/login", %{"password" => "correct horse"})
+    assert retry.status == 429
+    refute get_session(retry, :auth_gen)
+    assert [seconds] = get_resp_header(retry, "retry-after")
+    assert String.to_integer(seconds) in 1..900
+
+    other = %{conn | remote_ip: {192, 0, 2, 20}}
+    assert redirected_to(post(other, ~p"/login", %{"password" => "correct horse"})) == ~p"/"
+  end
+
+  test "a successful login resets failures and doesn't count toward a ban", %{conn: conn} do
+    for _ <- 1..2 do
+      for _ <- 1..4, do: assert(post(conn, ~p"/login", %{"password" => "wrong"}).status == 200)
+      assert redirected_to(post(conn, ~p"/login", %{"password" => "correct horse"})) == ~p"/"
+    end
+  end
+
+  test "settings require authentication even with a device cookie", %{conn: conn} do
+    conn = put_req_cookie(conn, "_iexcat_device", "not-a-login")
+    assert redirected_to(get(conn, ~p"/settings")) == ~p"/login"
   end
 
   # The installer runs Release.reset_password after writing a new

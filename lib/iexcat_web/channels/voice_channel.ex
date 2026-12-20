@@ -2,7 +2,8 @@ defmodule IexcatWeb.VoiceChannel do
   @moduledoc """
   The live voice channel, topic `"voice:<session_id>"`.
 
-  Client pushes: `start`, `pause`, `turn_start`, binary `audio` (16 kHz
+  Client pushes: `text` (`%{"text" => message, "audio_response" => boolean}`),
+  `start`, `ptt_start`, `pause`, `turn_start`, binary `audio` (16 kHz
   PCM16LE), `turn_end`, `interrupt` and `played` (`%{"turn", "idx"}`).
 
   Server pushes: `state`, `caption` (`role`, `text`, `final`),
@@ -19,6 +20,7 @@ defmodule IexcatWeb.VoiceChannel do
 
   @events %{
     "start" => :start,
+    "ptt_start" => :ptt_start,
     "pause" => :pause,
     "turn_start" => :turn_start,
     "turn_end" => :turn_end,
@@ -45,6 +47,17 @@ defmodule IexcatWeb.VoiceChannel do
   end
 
   @impl true
+  def handle_in("text", %{"text" => text} = params, socket) when is_binary(text) do
+    with {:ok, socket} <- ensure_attached(socket) do
+      case SessionServer.text(socket.assigns.server, text, params["audio_response"] == true) do
+        :ok -> {:reply, :ok, socket}
+        {:error, reason} -> {:reply, {:error, %{reason: reason}}, socket}
+      end
+    else
+      _ -> {:reply, {:error, %{reason: "Could not open this session."}}, socket}
+    end
+  end
+
   def handle_in("audio", {:binary, pcm}, socket), do: forward(socket, {:audio, pcm})
 
   def handle_in("played", %{"turn" => turn, "idx" => idx}, socket)
@@ -83,16 +96,24 @@ defmodule IexcatWeb.VoiceChannel do
     end
   end
 
-  defp forward(%{assigns: %{server: nil}} = socket, event) do
+  defp ensure_attached(%{assigns: %{server: nil}} = socket) do
     case attach(socket) do
-      {:ok, socket, _reply} -> forward(socket, event)
-      _error -> {:noreply, socket}
+      {:ok, socket, _reply} -> {:ok, socket}
+      error -> error
     end
   end
 
+  defp ensure_attached(socket), do: {:ok, socket}
+
   defp forward(socket, event) do
-    SessionServer.client(socket.assigns.server, event)
-    {:noreply, socket}
+    case ensure_attached(socket) do
+      {:ok, socket} ->
+        SessionServer.client(socket.assigns.server, event)
+        {:noreply, socket}
+
+      _error ->
+        {:noreply, socket}
+    end
   end
 
   defp deliver(socket, {:state, state}),

@@ -26,12 +26,24 @@ import {hooks as colocatedHooks} from "phoenix-colocated/iexcat"
 import topbar from "../vendor/topbar"
 import {Orb, mountStaticOrbs} from "./orb"
 import {Voice} from "./voice_hook"
+import {AudioDevices} from "./audio_devices"
+import {VoiceShortcuts} from "./shortcuts"
+
+// Unsubmitted keys belong to their own field, not the LiveView render tree.
+const ApiKey = {
+  mounted() {
+    this.handleEvent("clear-api-key", ({id}) => {
+      if (this.el.id === id) this.el.value = ""
+    })
+  },
+  updated() { this.el.placeholder = this.el.dataset.placeholder },
+}
 
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
 const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
   params: {_csrf_token: csrfToken},
-  hooks: {...colocatedHooks, Orb, Voice},
+  hooks: {...colocatedHooks, Orb, Voice, AudioDevices, VoiceShortcuts, ApiKey},
 })
 
 // Show progress bar on live navigation and form submits

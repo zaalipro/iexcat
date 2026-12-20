@@ -8,8 +8,8 @@ green."). Groq, Whisper and the Brain are real.
 Groq refuses Orpheus text-to-speech on this account (terms not accepted), so
 by default the turn checks what is reachable without a Mouth: the memory
 tool still runs (a reply's text is only spoken after the tool call), the
-toast and MEMORY.md change, the user's words reach the Transcript, the
-Mouth's error copy reaches the page and the state returns to Listening.
+toast and MEMORY.md change, the reply appears as text without a setup
+warning and the state returns to Listening.
 With IEXCAT_E2E_SPEAK=1 and a working Mouth it checks Speaking, both sides
 of the Transcript and an interrupt by tapping the orb mid-reply.
 """
@@ -81,17 +81,26 @@ def paste_key(page, form, env_name):
     """Pastes the key from the environment and submits it. Never logged."""
     field = page.locator(f"{form} input[name=api_key]")
     field.fill(os.environ[env_name])
-    field.press("Enter")
+    page.locator(f"{form} button[type=submit]").click()
+    expect(field).to_be_empty()
 
 
 def set_up_groq(page):
+    draft = page.locator("#elevenlabs-key-input")
+    draft.fill("unsaved-example")
+    draft.press("Tab")
     paste_key(page, "#groq-key-form", "GROQ_API_KEY")
     expect(page.locator("#groq-key-status")).to_contain_text("Works.", timeout=20_000)
+    expect(draft).to_have_value("unsaved-example")
+    expect(page.locator("#elevenlabs-backup-form")).to_have_count(0)
+    draft.fill("")
     paste_key(page, "#groq-backup-form", "GROQ_API_KEY_OLD")
     expect(page.locator("#groq-backup-0-status")).to_contain_text("Works.", timeout=20_000)
 
     choose(page, "#ears-form", "Groq", "groq")
     choose(page, "#mouth-form", "Groq", "groq")
+    if not SPEAK:
+        expect(page.locator("#groq-mouth-error a")).to_contain_text("terms", timeout=30_000)
     choose(page, "#brain-form", "OpenAI Chat", "openai_chat")
 
     page.fill("#brain-base", BRAIN_URL)
@@ -128,10 +137,9 @@ def spoken_turn(page, phone):
     if SPEAK:
         wait_for_states(page, ["Listening", "Thinking", "Speaking", "Listening"], 60_000)
     else:
-        expect(page.locator("#voice-note")).to_contain_text(
-            "accept this model's terms", timeout=45_000
-        )
-        wait_for_states(page, ["Listening", "Thinking", "Listening"], 30_000)
+        wait_for_states(page, ["Listening", "Thinking", "Listening"], 45_000)
+        expect(page.locator("#chat-thread .chat-message:not(.you)").last).to_be_visible()
+        expect(page.locator("#voice-note")).not_to_contain_text("accept this model's terms")
 
     open_pane(page, phone, "notes")
     page.click("#tab-memory")
@@ -143,8 +151,10 @@ def spoken_turn(page, phone):
     said = re.compile(r"favou?rite colou?r is green", re.I)
     expect(transcript.locator(".msg.you")).to_contain_text(said)
     expect(transcript.locator(".msg.note")).to_contain_text("Saved to memory")
+    answer = transcript.locator(".msg:not(.you):not(.note)").last
+    expect(answer).to_be_visible()
     if SPEAK:
-        expect(transcript.locator(".msg:not(.you):not(.note)").last).to_contain_text("green")
+        expect(answer).to_contain_text("green")
     if phone:
         # The live conversation shrinks into the pill while a sheet is open.
         expect(page.locator("#pill")).to_be_visible()

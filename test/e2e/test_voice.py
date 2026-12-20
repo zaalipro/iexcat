@@ -1,9 +1,8 @@
 """A spoken turn in the browser: fake mic -> VAD -> channel -> Groq Ears and Brain.
 
-This Groq account cannot use Orpheus text-to-speech (its terms are not
-accepted), so by default the test checks what is reachable: the user's words
-reach the Transcript, the Mouth's error copy reaches the page, and the state
-returns to Listening. With IEXCAT_E2E_SPEAK=1 and a working Mouth it checks
+By default Orpheus terms are pending, so both sides should be readable
+without any configuration warning in the conversation, and the state should
+return to Listening. With IEXCAT_E2E_SPEAK=1 and a working Mouth it checks
 the full turn, the spoken answer and that playback never triggers an
 interrupt (echo check).
 """
@@ -38,10 +37,11 @@ def test_spoken_turn(page, server, engine):
         reply = open_transcript(page).locator(".msg:not(.you)").last
         expect(reply).to_contain_text(re.compile(r"\bfour\b|\b4\b", re.I))
     else:
-        expect(page.locator("#voice-note")).to_contain_text(
-            "accept this model's terms", timeout=30_000
-        )
         wait_for_states(page, ["Listening", "Thinking", "Listening"], 30_000)
+        expect(page.locator("#chat-thread .chat-message:not(.you)").last).to_contain_text(
+            re.compile(r"\bfour\b|\b4\b", re.I)
+        )
+        expect(page.locator("#voice-note")).not_to_contain_text("accept this model's terms")
         said = open_transcript(page).locator(".msg.you")
         expect(said).to_contain_text(re.compile(r"\b(two|2) plus (two|2)\b", re.I))
 

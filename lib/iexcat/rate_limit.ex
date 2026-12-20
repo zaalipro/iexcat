@@ -1,15 +1,39 @@
 defmodule Iexcat.RateLimit do
-  @moduledoc "Sign-in throttling per client IP."
-  use Hammer, backend: :ets
+  @moduledoc "Temporary per-IP sign-in bans, based on consecutive password failures."
+  use Hammer, backend: :ets, algorithm: :fix_window_per_key
 
-  @doc "Allows 5 tries per minute and 20 per hour per IP. Each call counts as a try."
-  @spec login_allowed?(String.t()) :: boolean()
-  def login_allowed?(ip) when is_binary(ip) do
-    with {:allow, _} <- hit("login:minute:" <> ip, :timer.minutes(1), 5),
-         {:allow, _} <- hit("login:hour:" <> ip, :timer.hours(1), 20) do
-      true
-    else
-      {:deny, _} -> false
+  @limit 5
+  @failure_ttl :timer.hours(1)
+  @ban :timer.minutes(15)
+
+  @spec verify_login(String.t(), term()) :: :ok | :invalid | {:blocked, pos_integer()}
+  def verify_login(ip, password) do
+    # Admit one password check per IP at a time, without queueing expensive hashes.
+    case :global.trans({{__MODULE__, ip}, self()}, fn -> verify(ip, password) end, [node()], 0) do
+      :aborted -> {:blocked, 1}
+      result -> result
+    end
+  end
+
+  defp verify(ip, password) do
+    failures = get(ip, @failure_ttl)
+
+    cond do
+      failures >= @limit ->
+        remaining = expires_at(ip, @ban) - System.system_time(:millisecond)
+        {:blocked, max(1, ceil(remaining / 1000))}
+
+      Iexcat.Auth.verify_password(password) ->
+        set(ip, @failure_ttl, 0)
+        :ok
+
+      failures + 1 == @limit ->
+        set(ip, @ban, @limit)
+        {:blocked, div(@ban, 1000)}
+
+      true ->
+        set(ip, @failure_ttl, failures + 1)
+        :invalid
     end
   end
 end

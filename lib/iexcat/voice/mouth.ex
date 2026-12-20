@@ -5,15 +5,17 @@ defmodule Iexcat.Voice.Mouth do
   Groq Orpheus takes at most 200 characters per request and returns one WAV
   per piece. ElevenLabs streams raw `pcm_24000` per sentence. When no
   ElevenLabs voice is chosen yet, the account's first premade voice is used,
-  so `speak_stream` is never called without a voice id.
+  so `speak_stream` is never called without a voice id. If Groq's keys
+  cannot speak because the model requires terms acceptance, ElevenLabs
+  takes over from the refused piece through the end of this reply.
 
   Each request tries the provider's keys in turn (`Iexcat.Keys`), but only
   until the first audio chunk reached `on_audio`: after that an error is
   returned as it is, so no speech is ever repeated.
   """
 
-  alias Iexcat.{Keys, ProviderError, Settings}
-  alias Iexcat.Providers.{ElevenLabs, Groq}
+  alias Iexcat.{Catalog, Keys, ProviderError, Settings}
+  alias Iexcat.Providers.ElevenLabs
   alias Iexcat.Voice.Sentences
 
   @elevenlabs_rate 24_000
@@ -26,20 +28,39 @@ defmodule Iexcat.Voice.Mouth do
 
   @doc "Speaks one piece of text (at most `max_chars/1`), calling `on_audio` with each PCM16 chunk."
   @spec speak(map(), String.t(), on_audio()) :: :ok | {:error, ProviderError.t()}
-  def speak(%{"mouth" => %{"provider" => "groq"} = mouth}, text, on_audio) do
+  def speak(settings, text, on_audio) do
+    with {:ok, _settings} <- speak_piece(settings, text, on_audio), do: :ok
+  end
+
+  @doc "Returns the voice to use for the remaining pieces of this reply only."
+  @spec speak_piece(map(), String.t(), on_audio()) :: {:ok, map()} | {:error, ProviderError.t()}
+  def speak_piece(%{"mouth" => %{"provider" => "groq"} = mouth} = settings, text, on_audio) do
     result =
-      Keys.with_rotation("groq", keys(mouth, :groq), fn key ->
-        Groq.speak(key, text, mouth["groq_model"], mouth["groq_voice"])
+      Keys.with_rotation("groq", keys(mouth, "groq"), fn key ->
+        Catalog.groq_speech(key, text, mouth["groq_model"], mouth["groq_voice"])
       end)
 
-    with {:ok, %{pcm: pcm, rate: rate}} <- result do
-      on_audio.(rate, pcm)
-      :ok
+    case result do
+      {:ok, %{pcm: pcm, rate: rate}} ->
+        on_audio.(rate, pcm)
+        {:ok, settings}
+
+      {:error, %ProviderError{kind: :terms_required}} = refusal ->
+        # Groq returns a whole WAV or an error, so no audio from this piece was played.
+        if keys(mouth, "elevenlabs") == [] do
+          refusal
+        else
+          fallback = put_in(settings, ["mouth", "provider"], "elevenlabs")
+          with {:ok, voice} <- resolve_voice(fallback), do: speak_piece(voice, text, on_audio)
+        end
+
+      error ->
+        error
     end
   end
 
-  def speak(%{"mouth" => mouth}, text, on_audio) do
-    keys = keys(mouth, :elevenlabs)
+  def speak_piece(%{"mouth" => mouth} = settings, text, on_audio) do
+    keys = keys(mouth, "elevenlabs")
     started = {__MODULE__, :started, make_ref()}
 
     on_chunk = fn pcm ->
@@ -56,11 +77,20 @@ defmodule Iexcat.Voice.Mouth do
         end
       end)
 
-    Process.delete(started)
+    played? = Process.delete(started)
 
     case result do
-      {:after_audio, error} -> error
-      result -> result
+      :ok when played? == true ->
+        {:ok, settings}
+
+      :ok ->
+        {:error, %ProviderError{provider: :elevenlabs, kind: :unknown, detail: "empty audio"}}
+
+      {:after_audio, error} ->
+        error
+
+      error ->
+        error
     end
   end
 
@@ -82,12 +112,15 @@ defmodule Iexcat.Voice.Mouth do
     pieces = sentences ++ Sentences.flush(rest, max)
 
     with {:ok, settings} <- resolve_voice(settings) do
-      Enum.reduce_while(pieces, :ok, fn piece, :ok ->
-        case speak(settings, piece, on_audio) do
-          :ok -> {:cont, :ok}
-          error -> {:halt, error}
-        end
-      end)
+      result =
+        Enum.reduce_while(pieces, {:ok, settings}, fn piece, {:ok, current} ->
+          case speak_piece(current, piece, on_audio) do
+            {:ok, _} = next -> {:cont, next}
+            error -> {:halt, error}
+          end
+        end)
+
+      with {:ok, _} <- result, do: :ok
     end
   end
 
@@ -99,7 +132,7 @@ defmodule Iexcat.Voice.Mouth do
   def resolve_voice(%{"mouth" => %{"provider" => "groq"}} = settings), do: {:ok, settings}
 
   def resolve_voice(%{"mouth" => mouth} = settings) do
-    keys = keys(mouth, :elevenlabs)
+    keys = keys(mouth, "elevenlabs")
 
     with {:ok, voice_id} <-
            Keys.with_rotation("elevenlabs", keys, &voice_id(&1, mouth["voice_id"])) do
@@ -108,13 +141,14 @@ defmodule Iexcat.Voice.Mouth do
   end
 
   @doc """
-  Reads the Mouth's keys once into `settings["mouth"]["keys"]`, which
-  `speak/3` and `resolve_voice/1` then use instead of reading the database.
-  For a process that may be killed mid-speech; never store the result.
+  Snapshots each potential provider's own keys before starting a cancellable
+  reply task, which must not read the database mid-speech. Never persist this map.
   """
   @spec with_keys(map()) :: map()
-  def with_keys(%{"mouth" => mouth} = settings),
-    do: put_in(settings, ["mouth", "keys"], Settings.keys(secret_name(provider(mouth))))
+  def with_keys(%{"mouth" => mouth} = settings) do
+    providers = if mouth["provider"] == "groq", do: ~w(groq elevenlabs), else: ~w(elevenlabs)
+    put_in(settings, ["mouth", "keys"], Map.new(providers, &{&1, Settings.keys(&1)}))
+  end
 
   defp voice_id(_key, id) when is_binary(id) and id != "", do: {:ok, id}
 
@@ -134,11 +168,6 @@ defmodule Iexcat.Voice.Mouth do
     end
   end
 
-  defp provider(%{"provider" => "groq"}), do: :groq
-  defp provider(_mouth), do: :elevenlabs
-
-  defp secret_name(provider), do: Atom.to_string(provider)
-
-  defp keys(mouth, provider),
-    do: Map.get_lazy(mouth, "keys", fn -> Settings.keys(secret_name(provider)) end)
+  defp keys(%{"keys" => keys}, provider), do: Map.get(keys, provider, [])
+  defp keys(_mouth, provider), do: Settings.keys(provider)
 end

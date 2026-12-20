@@ -15,10 +15,10 @@
 
 const LEAD = 0.05
 
-export function createPlayer(ctx) {
+export function createPlayer(ctx, destination = ctx.destination) {
   const out = ctx.createAnalyser()
   out.fftSize = 512
-  out.connect(ctx.destination)
+  out.connect(destination)
   const probe = new Float32Array(out.fftSize)
 
   let turn = 0

@@ -10,13 +10,38 @@ defmodule IexcatWeb.Plugs.RequireAuth do
   import Plug.Conn
   import Phoenix.Controller, only: [redirect: 2]
 
+  @device_cookie "_iexcat_device"
+
   def init(opts), do: opts
 
   def call(conn, _opts) do
     if signed_in?(get_session(conn, :auth_gen)) do
-      conn
+      conn |> put_resp_header("cache-control", "private, no-store") |> identify_device()
     else
       conn |> redirect(to: "/login") |> halt()
+    end
+  end
+
+  # Audio device IDs are browser-specific. This cookie only identifies a set
+  # of server-side preferences and is never used to authenticate a request.
+  defp identify_device(conn) do
+    conn = fetch_cookies(conn, signed: [@device_cookie])
+
+    case conn.cookies[@device_cookie] do
+      nil ->
+        id = Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
+
+        conn
+        |> put_resp_cookie(@device_cookie, id,
+          sign: true,
+          http_only: true,
+          same_site: "Lax",
+          max_age: 365 * 86_400
+        )
+        |> put_session(:device_id, id)
+
+      id ->
+        if get_session(conn, :device_id) == id, do: conn, else: put_session(conn, :device_id, id)
     end
   end
 

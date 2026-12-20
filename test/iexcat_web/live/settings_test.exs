@@ -16,6 +16,99 @@ defmodule IexcatWeb.SettingsTest do
     {:ok, conn: init_test_session(conn, auth_gen: Auth.generation())}
   end
 
+  defp submit_key(view, form_id, key) do
+    view
+    |> form(form_id, %{api_key: key})
+    |> put_submitter("button[type=submit]")
+    |> render_submit()
+  end
+
+  test "key forms submit only on Save or Add, not on change, blur or recovery", %{conn: conn} do
+    :ok = Settings.put_secret("brain", "sk_test_original_0001")
+    {:ok, view, _} = live(conn, ~p"/settings")
+
+    for provider <- ~w(groq elevenlabs brain) do
+      assert has_element?(
+               view,
+               "##{provider}-key-form ##{provider}-key-save[type=submit]",
+               "Save"
+             )
+    end
+
+    assert has_element?(view, "#brain-backup-form #brain-backup-add[type=submit]", "Add")
+    refute has_element?(view, "#settings-panel form[phx-change=save_key]")
+    refute has_element?(view, "input[name=api_key][phx-blur], input[name=api_key][phx-debounce]")
+    assert has_element?(view, "#brain-key-form[phx-auto-recover=ignore]")
+    assert has_element?(view, "#brain-backup-form[phx-auto-recover=ignore]")
+    assert has_element?(view, "#memory-form[phx-change=save]")
+  end
+
+  test "autofill and submits without a key button cannot overwrite or add credentials", %{
+    conn: conn
+  } do
+    original = "sk_test_original_0001"
+    :ok = Settings.put_secret("brain", original)
+    {:ok, view, _} = live(conn, ~p"/settings")
+    Phoenix.PubSub.subscribe(Iexcat.PubSub, "settings")
+
+    for _ <- 1..3 do
+      view
+      |> form("#brain-key-form", %{api_key: "unintended"})
+      |> render_submit(%{"_target" => ["api_key"]})
+    end
+
+    view |> form("#brain-key-form", %{api_key: "not submitted"}) |> render_submit()
+    view |> form("#brain-backup-form", %{api_key: "not added"}) |> render_submit()
+    assert Settings.keys("brain") == [original]
+    refute_received {:secrets_changed, _, _}
+    refute has_element?(view, "#settings-panel .saved")
+  end
+
+  test "an explicit submit clears only its own field and unchanged keys are not rewritten", %{
+    conn: conn
+  } do
+    {:ok, view, _} = live(conn, ~p"/settings")
+    Phoenix.PubSub.subscribe(Iexcat.PubSub, "settings")
+    key = "sk_brain_fixture_1111"
+    submit_key(view, "#brain-key-form", key)
+    assert_push_event(view, "clear-api-key", %{id: "brain-key-input"})
+    assert_received {:secrets_changed, "brain", _}
+
+    assert has_element?(
+             view,
+             "#brain-key-input[phx-update=ignore][data-placeholder='sk_••••1111']"
+           )
+
+    assert has_element?(view, "#brain-backup-input[phx-update=ignore]")
+
+    for value <- [key, "", "   ", "sk_••••1111"] do
+      submit_key(view, "#brain-key-form", value)
+    end
+
+    refute_received {:secrets_changed, _, _}
+    assert Settings.keys("brain") == [key]
+    submit_key(view, "#brain-backup-form", "sk_backup_fixture_2222")
+    assert_push_event(view, "clear-api-key", %{id: "brain-backup-input"})
+    assert Settings.keys("brain") == [key, "sk_backup_fixture_2222"]
+    assert has_element?(view, "#groq-key-input")
+    assert has_element?(view, "#elevenlabs-key-input")
+    assert has_element?(view, "#brain-key-input[data-placeholder='sk_••••1111']")
+  end
+
+  test "a login password cannot be saved or checked as a provider key", %{conn: conn} do
+    :ok = Auth.change_password("test login password")
+    :ok = Settings.put_secret("brain", "sk_test_original_0001")
+    {:ok, view, _} = live(conn, ~p"/settings")
+    Phoenix.PubSub.subscribe(Iexcat.PubSub, "settings")
+
+    for kind <- ~w(key backup) do
+      submit_key(view, "#brain-#{kind}-form", "test login password")
+      assert has_element?(view, "#brain-#{kind}-note[role=alert]", "sign-in password")
+      assert Settings.keys("brain") == ["sk_test_original_0001"]
+      refute_received {:secrets_changed, _, _}
+    end
+  end
+
   # Runs a UI action that calls Groq and waits for its async result. A rate
   # limited answer is shown as one line in the UI; it is retried like any
   # other live Groq call, and if it persists the page is returned as is so
@@ -44,7 +137,7 @@ defmodule IexcatWeb.SettingsTest do
 
     html =
       groq_ui(view, fn ->
-        view |> form("#groq-key-form", %{api_key: key}) |> render_submit()
+        submit_key(view, "#groq-key-form", key)
       end)
 
     assert html =~ "Works."
@@ -61,7 +154,7 @@ defmodule IexcatWeb.SettingsTest do
   test "invalid groq key shows the rejection line", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/settings")
 
-    view |> form("#groq-key-form", %{api_key: "gsk_invalid"}) |> render_submit()
+    submit_key(view, "#groq-key-form", "gsk_invalid")
 
     assert render_async(view, 30_000) =~ "Groq rejected the key. Update it in Settings."
   end
@@ -77,14 +170,14 @@ defmodule IexcatWeb.SettingsTest do
 
     html =
       groq_ui(view, fn ->
-        view |> form("#groq-backup-form", %{api_key: key}) |> render_submit()
+        submit_key(view, "#groq-backup-form", key)
       end)
 
     assert has_element?(view, "#groq-key-status", "Groq rejected the key.")
     assert has_element?(view, "#groq-backup-0 .bk-key", "gsk_••••" <> String.slice(key, -4, 4))
     assert html =~ ~r/id="groq-backup-0-status"[^>]*>\s*<i><\/i>Works\. \d+ models found\./
 
-    view |> form("#groq-backup-form", %{api_key: "gsk_invalid_backup_test"}) |> render_submit()
+    submit_key(view, "#groq-backup-form", "gsk_invalid_backup_test")
     render_async(view, 30_000)
 
     assert has_element?(
@@ -93,7 +186,7 @@ defmodule IexcatWeb.SettingsTest do
              "Groq rejected the key. Update it in Settings."
            )
 
-    view |> form("#groq-backup-form", %{api_key: key}) |> render_submit()
+    submit_key(view, "#groq-backup-form", key)
     assert has_element?(view, "#groq-backup-note", "That key is already saved.")
 
     # A rotating call settles on the working backup (its list is cached, the
@@ -118,7 +211,7 @@ defmodule IexcatWeb.SettingsTest do
     jessica = Enum.find(voices, &(&1.name == "Jessica"))
 
     {:ok, view, _html} = live(conn, ~p"/settings")
-    view |> form("#elevenlabs-key-form", %{api_key: key}) |> render_submit()
+    submit_key(view, "#elevenlabs-key-form", key)
     html = render_async(view, 30_000)
 
     assert html =~ ~r/Works\. \w[\w ]* plan, [\d,]+ characters left this month\./
@@ -182,6 +275,50 @@ defmodule IexcatWeb.SettingsTest do
 
     assert html =~ "Connected."
     assert has_element?(view, "#brain-test-status", "openai/gpt-oss-120b started replying in")
+  end
+
+  test "a second signed-in device sees only masked key hints and current settings", %{conn: conn} do
+    {:ok, first, _} = live(conn, ~p"/settings")
+    {:ok, other, _} = live(conn, ~p"/settings")
+    key = "sk_private_brain_1234"
+    backup = "sk_private_backup_5678"
+    submit_key(first, "#brain-key-form", key)
+    submit_key(first, "#brain-backup-form", backup)
+    first |> form("#memory-form", %{s: %{memory: %{compact_at: "200000"}}}) |> render_change()
+    assert Settings.keys("brain") == [key, backup]
+    {:ok, fresh, _} = live(conn, ~p"/settings")
+
+    assert has_element?(fresh, "#brain-key-input[placeholder='sk_••••1234']")
+
+    for view <- [first, other, fresh] do
+      assert has_element?(
+               view,
+               "#brain-key-form[method=post] input[name=api_key][data-placeholder='sk_••••1234'][autocomplete=off]"
+             )
+
+      refute has_element?(view, "#brain-key-form input[name=api_key][value]:not([value=''])")
+      assert has_element?(view, "#brain-backup-0 .bk-key", "sk_••••5678")
+      assert has_element?(view, "#memory-form option[value='200000'][selected]")
+      refute has_element?(view, "[value='#{key}'],[value='#{backup}']")
+      refute has_element?(view, "#talk[data-settings*='private']")
+    end
+  end
+
+  test "Groq explains when ElevenLabs can speak and use credits", %{conn: conn} do
+    :ok = Settings.put(["mouth", "provider"], "groq")
+    {:ok, view, _} = live(conn, ~p"/settings")
+    assert has_element?(view, "#groq-mouth-form #speech-fallback", "ElevenLabs")
+    assert has_element?(view, "#speech-fallback", "credits")
+    assert has_element?(view, "#check-groq-speech[disabled]")
+    refute has_element?(view, "#talk #speech-fallback")
+  end
+
+  test "settings exposes separate configurable voice shortcuts", %{conn: conn} do
+    {:ok, view, _} = live(conn, ~p"/settings")
+    assert has_element?(view, "#voice-shortcuts #shortcut-push-to-talk")
+    assert has_element?(view, "#voice-shortcuts #shortcut-toggle-voice", "Alt + V")
+    assert has_element?(view, "#voice-shortcuts #shortcut-clear-push-to-talk")
+    assert has_element?(view, "#voice-shortcuts #shortcut-clear-toggle-voice")
   end
 
   test "changing compaction threshold persists", %{conn: conn} do

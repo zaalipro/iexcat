@@ -60,13 +60,19 @@ button { cursor: pointer }
 /* ---------- frame ---------- */
 .app {
   height: 100vh; height: 100dvh; overflow: hidden; background: var(--ink);
-  display: grid; grid-template-columns: 264px 1fr 360px;
-  transition: grid-template-columns .45s var(--ease);
+  --projects-width: 264px; --notes-width: 360px;
+  display: grid; grid-template-columns: var(--projects-width) minmax(0, 1fr) var(--notes-width);
+  transition: grid-template-columns .32s var(--ease);
 }
-.app.closed { grid-template-columns: 264px 1fr 0px }
 @media (min-width: 1024px) and (max-width: 1100px) {
-  .app { grid-template-columns: 220px 1fr 300px }
-  .app.closed { grid-template-columns: 220px 1fr 0 }
+  .app { --projects-width: 220px; --notes-width: 300px }
+}
+@media (min-width: 1024px) {
+  .app:has(#rail-toggle[aria-expanded=false]) { --projects-width: 0px }
+  .app.no-session, .app:has(#pane-toggle[aria-expanded=false]) { --notes-width: 0px }
+  .app:has(#rail-toggle[aria-expanded=false]) .rail,
+  .app:has(#pane-toggle[aria-expanded=false]) .side { visibility: hidden }
+  .rail { overflow: hidden }
 }
 
 /* ---------- rail ---------- */
@@ -104,7 +110,9 @@ button { cursor: pointer }
 .c-top small { color: var(--muted); font-size: 13px }
 .icon-btn { width: 38px; height: 38px; flex: none; border-radius: 50%; border: 1px solid var(--line); background: var(--surface); display: grid; place-items: center; cursor: pointer }
 .icon-btn svg { width: 17px; height: 17px }
-.icon-btn[aria-pressed="true"] { border-color: var(--line-hi); background: var(--raise) }
+.icon-btn[aria-pressed="true"], .icon-btn:hover { border-color: var(--line-hi); background: var(--raise) }
+.icon-btn[aria-expanded] span { transition: transform .25s var(--ease) }
+.icon-btn[aria-expanded=false] span { transform: rotate(180deg) }
 .c-mid { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center }
 .c-mid canvas { width: min(400px, 72%); aspect-ratio: 1; display: block; cursor: pointer; border-radius: 50% }
 .state { color: var(--muted); height: 24px; transition: opacity .22s }
@@ -124,7 +132,38 @@ button { cursor: pointer }
 .round { width: 56px; height: 56px; border-radius: 50%; border: 1px solid var(--line); background: var(--surface); display: grid; place-items: center; cursor: pointer; transition: background .2s, color .2s }
 .round svg { width: 21px; height: 21px }
 .round[aria-pressed="true"] { background: var(--text); color: var(--ink); border-color: var(--text) }
-.round.end { background: var(--raise) }
+.round.start, .round.end { background: var(--raise); border-color: var(--line-hi) }
+.round.end { color: var(--ember) }
+.round.start .voice-stop, .round.end .voice-play { display: none }
+#mute { position: relative }
+.round:hover, .round[aria-expanded=true] { border-color: var(--muted) }
+#mute[aria-pressed=true]::after { content: ""; position: absolute; width: 25px; height: 2px; transform: rotate(45deg); background: var(--ink); box-shadow: 0 -2px var(--text) }
+.c-bot { position: relative }
+#device-panel { position: absolute; bottom: calc(100% + 12px); left: 50%; transform: translateX(-50%); width: min(344px, calc(100% - 28px)); max-height: calc(100dvh - 190px); overflow: auto; padding: 18px 18px 10px; border-radius: 20px; border: 1px solid var(--line-hi); background: var(--surface); box-shadow: 0 12px 44px #0006; z-index: 3; color-scheme: dark }
+#device-panel .label, #device-status { font-size: 13px; color: var(--muted) }
+#device-panel .txt-btn { font-size: 14px; padding: 4px 0 8px; text-align: left; color: var(--text) }
+#device-status:not(:empty) { margin: 2px 0 6px }
+.device-select { display: block; width: 100%; text-overflow: ellipsis; margin-top: 4px; padding: 9px; cursor: pointer; border: 1px solid var(--line-hi); border-radius: 10px; font-size: 16px; background: var(--raise) }
+.device-select:disabled { opacity: .6; cursor: default }
+
+/* Typed turns share the session transcript, without requiring the side pane. */
+.chat-form { display: flex; align-items: flex-end; gap: 8px; width: min(560px, calc(100% - 44px)); margin: 0 auto calc(24px + env(safe-area-inset-bottom)); padding: 8px; border: 1px solid var(--line-hi); background: var(--surface); border-radius: 24px; transition: border-color .2s }
+.chat-form:focus-within { border-color: var(--muted) }
+.chat-form .fieldset { flex: 1; min-width: 0; margin: 0 }
+.chat-input { display: block; width: 100%; padding: 6px 8px; background: transparent; resize: none; border: 0; font-size: 16px; line-height: 24px; min-height: 36px; max-height: min(132px, 20dvh); field-sizing: content }
+.chat-input:focus { outline: none }
+.chat-input::placeholder { color: var(--muted) }
+#chat-send { display: grid; place-items: center; width: 36px; height: 36px; flex: none; border: 0; border-radius: 50%; background: var(--ember); color: white; transition: background .2s, transform .2s }
+#chat-send:hover { transform: translateY(-1px) }
+.chat-form:has(:placeholder-shown) #chat-send, #chat-send:disabled { background: var(--line); color: var(--muted) }
+.center:has(.chat-form) .c-bot { padding-bottom: 18px }
+.center:has(.chat-form) .c-mid canvas { max-height: max(70px, calc(100% - 132px)); height: auto; object-fit: contain; width: min(380px, 72%, 42dvh) }
+.center:has(.chat-form) .chat-open canvas { width: min(110px, 16dvh); flex: none }
+.chat-open .state { font-size: 13px; flex: none }
+#chat-thread { width: min(560px, calc(100% - 24px)); margin: 14px 0; overflow: auto; display: flex; flex-direction: column-reverse; flex: 1; scrollbar-width: thin }
+.chat-message { margin: 12px 4px; overflow-wrap: anywhere; line-height: 1.6 }
+.chat-message .chat-text { white-space: pre-wrap }
+.chat-message.you { background: var(--raise); padding: 8px 14px; margin-left: auto; width: fit-content; max-width: 90%; border-radius: 18px 18px 4px 18px }
 
 /* empty state and the new-project form */
 .empty { display: flex; flex-direction: column; align-items: center; text-align: center; width: min(360px, 100%); margin-top: 4px }
@@ -141,8 +180,6 @@ button { cursor: pointer }
 
 /* ---------- right pane ---------- */
 .side { border-left: 1px solid var(--line); background: var(--surface); display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden }
-/* keep a collapsed pane or a closed sheet out of the tab order */
-.app.closed .side { visibility: hidden; transition: visibility 0s .45s }
 .tabs { display: flex; gap: 2px; padding: 16px 16px 0; border-bottom: 1px solid var(--line) }
 .tabs button { background: none; border: 0; color: var(--muted); padding: 9px 12px; cursor: pointer; font-size: 14px; white-space: nowrap }
 .tabs button[aria-pressed="true"] { color: var(--text); box-shadow: inset 0 -2px 0 var(--ember) }
@@ -189,8 +226,18 @@ button { cursor: pointer }
 .settings-panel .status i { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); flex: none; transform: translateY(-1px) }
 .settings-panel .status.off i { background: var(--faint) }
 .settings-panel .status.err i { background: var(--ember) }
-.settings-panel .keyrow { display: grid; grid-template-columns: 110px 1fr; gap: 12px; align-items: start; margin-top: 12px }
+.settings-panel .keyrow { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 12px; align-items: start; margin-top: 12px }
 .settings-panel .keyrow > b { font-weight: 500; font-size: 14px; padding-top: 11px }
+.settings-panel .key-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: stretch; gap: 8px }
+.settings-panel .key-form .fieldset { min-width: 0; margin: 0 }
+.settings-panel .key-form .inp { min-width: 0; text-overflow: ellipsis }
+.settings-panel .key-form .btn { min-width: 68px; padding-inline: 12px; background: var(--raise) }
+.settings-panel .key-form .btn:hover { border-color: var(--ember) }
+.settings-panel .key-form .btn:focus-visible { outline: 2px solid var(--ember); outline-offset: 2px }
+@media (max-width: 560px) {
+  .settings-panel .keyrow { grid-template-columns: minmax(0, 1fr); gap: 6px; margin-top: 20px }
+  .settings-panel .keyrow > b { padding-top: 0 }
+}
 .settings-panel .bk, .settings-panel .bk-add { margin-top: 10px }
 .settings-panel .bk-row { display: flex; align-items: center; gap: 10px; min-height: 42px; padding: 8px 12px; border: 1px dashed var(--line); border-radius: 12px; font-size: 14px }
 .settings-panel .bk-key { flex: 1; min-width: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
@@ -200,6 +247,13 @@ button { cursor: pointer }
 .settings-panel .btn:hover { border-color: var(--muted) }
 .settings-panel .btn:disabled { color: var(--muted); cursor: default }
 .settings-panel .btn.wide { width: 100% }
+.shortcut-row { display: grid; grid-template-columns: 1fr minmax(88px, max-content) 30px; align-items: center; gap: 10px; margin: 18px 0 }
+.shortcut-row strong { font-weight: 500 }
+.shortcut-row .btn { max-width: min(36vw, 220px); overflow-wrap: anywhere; font-variant-numeric: tabular-nums }
+.shortcut-row .btn[aria-pressed=true] { border-color: var(--ember); color: var(--text) }
+.shortcut-row .txt-btn { display: grid; place-items: center; height: 40px }
+#shortcut-reset { font-size: 13px }
+#shortcut-status[data-error] { color: #ff956d }
 .settings-panel .btns { display: flex; gap: 10px; flex-wrap: wrap }
 .settings-panel .link-btn { background: none; border: 0; padding: 0; color: var(--text); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; font-size: 13px }
 .settings-panel .range { display: grid; grid-template-columns: 1fr 64px; gap: 12px; align-items: center }
@@ -298,7 +352,7 @@ button { cursor: pointer }
   .sheet-foot button { flex: 1; padding: 12px; border-radius: 14px; border: 1px solid var(--line); background: var(--raise); cursor: pointer; font-size: 14px }
 
   /* the notes, memory and transcript pane becomes a full-screen sheet */
-  .side, .app.closed .side { position: fixed; inset: 0; z-index: 5; background: var(--ink); border-left: 0; transform: translateY(103%); visibility: hidden; transition: transform .45s var(--ease), visibility 0s .45s }
+  .side { position: fixed; inset: 0; z-index: 5; background: var(--ink); border-left: 0; transform: translateY(103%); visibility: hidden; transition: transform .45s var(--ease), visibility 0s .45s }
   .app.side-open .side { transform: none; visibility: visible; transition: transform .45s var(--ease) }
   .sheet-top { display: flex; justify-content: space-between; align-items: center; padding: calc(28px + env(safe-area-inset-top)) 22px 6px }
   .sheet-top b { font-weight: 600; font-size: 17px }
@@ -320,6 +374,20 @@ button { cursor: pointer }
 
   .settings-panel { width: 100%; border-left: 0; padding: 0 22px calc(28px + env(safe-area-inset-bottom)) }
   .settings-top { padding-top: calc(20px + env(safe-area-inset-top)) }
+}
+
+@media (max-height: 550px) {
+  .c-top, .p-top { padding-top: calc(10px + env(safe-area-inset-top)) }
+  .center:has(.chat-form) .c-bot { padding-bottom: 10px }
+  .round { width: 46px; height: 46px }
+  .chat-form { margin-bottom: calc(10px + env(safe-area-inset-bottom)) }
+  .chat-open canvas { display: none }
+  .chat-open .voice-note:empty { display: none }
+  #chat-thread { margin: 4px 0 10px }
+  #device-panel { max-height: calc(100dvh - 180px) }
+  .center:has(.chat-form) .c-mid:not(.chat-open) canvas { width: min(30dvh, max(42px, calc(100dvh - 310px))); max-height: none }
+  .caption { min-height: 0; max-height: 3em; overflow: auto; margin-top: 2px }
+  .voice-note { min-height: 0; max-height: 3em; overflow: auto }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -42,6 +42,130 @@ defmodule IexcatWeb.AppLiveTest do
     refute has_element?(view, "#empty-state")
   end
 
+  test "a session offers a text composer without requiring voice setup", %{conn: conn} do
+    {_project, session} = project_with_session("Chat")
+    {:ok, view, _} = live(conn, ~p"/s/#{session.id}")
+    assert has_element?(view, "#chat-form textarea#chat-input[required]")
+    assert has_element?(view, "#chat-form #chat-send[type=submit]")
+
+    send(view.pid, {:state, :chatting})
+    send(view.pid, {:text_delta, session.id, "First"})
+    send(view.pid, {:text_delta, session.id, " draft"})
+    assert has_element?(view, "#chat-thread #chat-progress", "First draft")
+    send(view.pid, {:state, :idle})
+    refute has_element?(view, "#chat-progress")
+    assert has_element?(view, "#chat-thread")
+    send(view.pid, {:state, :listening})
+    refute has_element?(view, "#chat-thread")
+  end
+
+  test "a text fallback stays readable after voice resumes or push-to-talk ends", %{conn: conn} do
+    {_, session} = project_with_session("Fallback")
+    {:ok, view, _} = live(conn, ~p"/s/#{session.id}")
+
+    for state <- [:listening, :idle] do
+      send(view.pid, {:state, :thinking})
+
+      {:ok, reply} =
+        Sessions.add_message(session.id, %{role: "assistant", content: "Full answer."})
+
+      send(view.pid, {:state, state})
+      send(view.pid, {:text_fallback, session.id + 1})
+      refute has_element?(view, "#chat-thread")
+      send(view.pid, {:text_fallback, session.id})
+      assert has_element?(view, "#chat-message-#{reply.id}", "Full answer.")
+      assert has_element?(view, "#orb[data-state=#{state}]")
+      refute has_element?(view, "#groq-mouth-error")
+    end
+  end
+
+  test "session exposes device choices and independent sidebar toggles", %{conn: conn} do
+    {_project, session} = project_with_session("Controls")
+    {:ok, view, _} = live(conn, ~p"/s/#{session.id}")
+    assert has_element?(view, "#rail-toggle[aria-controls=rail]")
+    assert has_element?(view, "#pane-toggle[aria-controls=side]")
+    assert has_element?(view, "#audio-devices #microphone-device")
+    assert has_element?(view, "#audio-devices #speaker-device")
+    assert has_element?(view, "#pause[aria-label='Start voice mode']")
+
+    send(view.pid, {:state, :listening})
+    assert has_element?(view, "#pause[aria-label='Stop voice mode']")
+  end
+
+  test "sidebars and shortcuts sync across open sessions and fresh sign-ins", %{conn: conn} do
+    {_, session} = project_with_session("Shared")
+    {:ok, laptop, _} = live(conn, ~p"/s/#{session.id}")
+    {:ok, phone, _} = live(conn, ~p"/settings")
+    laptop |> element("#rail-toggle") |> render_click()
+    assert has_element?(phone, "#rail-toggle[aria-expanded=false]")
+    assert has_element?(phone, "#pane-toggle[aria-expanded=true]")
+    render_hook(phone, "save_shortcut", %{"action" => "hold", "binding" => "Ctrl+KeyB"})
+    assert has_element?(laptop, "#talk[data-settings*='Ctrl+KeyB']")
+    {:ok, fresh, _} = live(conn, ~p"/settings")
+    assert has_element?(fresh, "#rail-toggle[aria-expanded=false][aria-label='Show projects']")
+    assert has_element?(fresh, "#voice-shortcuts[data-hold='Ctrl+KeyB']")
+    assert has_element?(fresh, "#shortcut-push-to-talk", "Ctrl + B")
+    fresh |> element("#pane-toggle") |> render_click()
+    assert has_element?(laptop, "#pane-toggle[aria-expanded=false]")
+    assert has_element?(laptop, "#rail-toggle[aria-expanded=false]")
+  end
+
+  test "device selections persist on the server but never follow another browser", %{conn: conn} do
+    {_, session} = project_with_session("Devices")
+    laptop = get(conn, ~p"/s/#{session.id}")
+    assert laptop.resp_cookies["_iexcat_device"].http_only
+    {:ok, view, _} = live(recycle(laptop), ~p"/s/#{session.id}")
+
+    for {kind, id} <- [{"microphone", "desk-mic"}, {"speaker", "headset"}] do
+      render_hook(view, "save_device", %{"kind" => kind, "value" => id, "device_id" => "forged"})
+    end
+
+    render_hook(view, "echo_hint_seen", %{})
+    {:ok, same, _} = live(recycle(laptop), ~p"/s/#{session.id}")
+
+    assert has_element?(
+             same,
+             "#audio-devices[data-microphone='desk-mic'][data-speaker='headset']"
+           )
+
+    refute Map.has_key?(Settings.get()["devices"], "forged")
+    {:ok, phone, _} = live(conn, ~p"/s/#{session.id}")
+    assert has_element?(phone, "#audio-devices[data-microphone=''][data-speaker='']")
+    refute has_element?(phone, "#talk[data-settings*='desk-mic']")
+    render_hook(phone, "save_device", %{"kind" => "speaker", "value" => "phone"})
+    assert has_element?(same, "#audio-devices[data-speaker='headset']")
+    render_hook(same, "save_device", %{"kind" => "speaker", "value" => ""})
+    assert has_element?(view, "#audio-devices[data-microphone='desk-mic'][data-speaker='']")
+  end
+
+  test "preference events cannot write arbitrary settings or duplicate shortcuts", %{conn: conn} do
+    {:ok, view, _} = live(conn, ~p"/settings")
+    initial = Settings.get()
+
+    for {action, binding} <- [
+          {"hold", "Alt+KeyV"},
+          {"toggle", "bad key"},
+          {"brain", "KeyA"},
+          {"hold", nil}
+        ] do
+      render_hook(view, "save_shortcut", %{"action" => action, "binding" => binding})
+    end
+
+    for {kind, value} <- [
+          {"brain", "oops"},
+          {"speaker", String.duplicate("x", 1025)},
+          {"microphone", %{}}
+        ] do
+      render_hook(view, "save_device", %{"kind" => kind, "value" => value})
+    end
+
+    assert Settings.get() == initial
+    render_hook(view, "save_shortcut", %{"action" => "hold", "binding" => ""})
+    assert has_element?(view, "#voice-shortcuts[data-hold='']")
+    render_hook(view, "reset_shortcuts", %{})
+    assert has_element?(view, "#voice-shortcuts[data-hold='Space'][data-toggle='Alt+KeyV']")
+  end
+
   test "rail lists projects and sessions", %{conn: conn} do
     {tiktok, hooks} = project_with_session("TikTok recommendation")
     {:ok, hooks} = Sessions.rename_session(hooks, "Hook ideas for January")

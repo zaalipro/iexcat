@@ -21,6 +21,11 @@ defmodule Iexcat.SettingsTest do
     assert Settings.masked_secret("brain") == "••••wXyz"
   end
 
+  test "short secrets never appear in full in a masked hint" do
+    :ok = Settings.put_secret("brain", "abcd")
+    assert Settings.masked_secret("brain") == "••••"
+  end
+
   test "backup keys keep their order, refuse duplicates and stop at five" do
     assert Settings.keys("groq") == []
     assert Settings.masked_backup_keys("groq") == []

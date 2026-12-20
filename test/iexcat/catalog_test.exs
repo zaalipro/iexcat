@@ -44,6 +44,22 @@ defmodule Iexcat.CatalogTest do
     refute cached?(:groq_models, "groq")
   end
 
+  test "a failed Groq speech recheck invalidates the cached voice status" do
+    key = "gsk_invalid_speech_test"
+    :ok = Settings.put_secret("groq", key)
+    model = "canopylabs/orpheus-v1-english"
+    id = {{:groq_mouth, model}, :crypto.hash(:sha256, key)}
+    :ets.insert(Catalog, {id, {:works, "troy"}, System.monotonic_time(:millisecond)})
+    on_exit(fn -> :ets.delete(Catalog, id) end)
+
+    assert {:ok, :works} = Catalog.groq_mouth_check(model, "troy")
+
+    assert {:error, %ProviderError{kind: :auth}} =
+             Catalog.groq_mouth_check(model, "troy", :recheck)
+
+    refute cached?({:groq_mouth, model}, "groq")
+  end
+
   @tag :elevenlabs
   test "elevenlabs models and voices are cached; the plan is always fetched" do
     key = System.get_env("ELEVENLABS_API_KEY")
