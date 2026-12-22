@@ -9,7 +9,9 @@ live_tags = [
   elevenlabs: ["ELEVENLABS_API_KEY"],
   cohere: ["COHERE_API_KEY"],
   anthropic: ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"],
-  responses_live: ["RESPONSES_API_KEY", "RESPONSES_BASE_URL", "RESPONSES_MODEL"]
+  responses_live: ["RESPONSES_API_KEY", "RESPONSES_BASE_URL", "RESPONSES_MODEL"],
+  tavily_mcp: ["TAVILY_HIKARI_TOKEN", "TAVILY_MCP_URL"],
+  brave: ["BRAVE_API_KEY"]
 ]
 
 missing = for {tag, vars} <- live_tags, not present?.(vars), do: tag

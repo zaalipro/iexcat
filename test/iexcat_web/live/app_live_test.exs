@@ -4,6 +4,7 @@ defmodule IexcatWeb.AppLiveTest do
   import Phoenix.LiveViewTest
 
   alias Iexcat.{Auth, Projects, Sessions, Settings}
+  alias Iexcat.Voice.Tools
 
   setup %{conn: conn} do
     {:ok, conn: init_test_session(conn, auth_gen: Auth.generation())}
@@ -364,6 +365,43 @@ defmodule IexcatWeb.AppLiveTest do
            )
 
     assert has_element?(view, "#transcript .msg", "Got it. I'll keep posting times in mind")
+  end
+
+  # A memory or notes row is labelled by its result (Tools.run/3): a refused
+  # call, or one with bad arguments, saved nothing.
+  test "the transcript says whether memory and notes were saved", %{conn: conn} do
+    {project, session} = project_with_session("TikTok recommendation")
+    {:ok, memory_saved, _toast} = Tools.run(project, "save_memory", %{"text" => "7pm wins."})
+    {:ok, notes_updated, _toast} = Tools.run(project, "update_notes", %{"content" => "# Notes"})
+    {:error, bad_arguments} = Tools.run(project, "update_notes", %{"content" => 42})
+
+    [saved, refused, updated, invalid] =
+      for {name, content} <- [
+            {"save_memory", memory_saved},
+            {"save_memory", "There is no tool called save_memory."},
+            {"update_notes", notes_updated},
+            {"update_notes", bad_arguments}
+          ] do
+        {:ok, row} =
+          Sessions.add_message(session.id, %{
+            role: "tool",
+            tool_name: name,
+            tool_args: %{},
+            content: content
+          })
+
+        row
+      end
+
+    {:ok, view, _html} = live(conn, ~p"/s/#{session.id}")
+    view |> element("#tab-transcript") |> render_click()
+
+    assert has_element?(view, "#transcript #msg-#{saved.id}.note", "Saved to memory")
+    assert has_element?(view, "#transcript #msg-#{refused.id}.note", "Memory not saved")
+    refute has_element?(view, "#msg-#{refused.id}", "Saved to memory")
+    assert has_element?(view, "#transcript #msg-#{updated.id}.note", "Notes updated")
+    assert has_element?(view, "#transcript #msg-#{invalid.id}.note", "Notes not updated")
+    refute has_element?(view, "#msg-#{invalid.id}", "Notes updated")
   end
 
   test "live socket refuses a session from an old generation", %{conn: conn} do

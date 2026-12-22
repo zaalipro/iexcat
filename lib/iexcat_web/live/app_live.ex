@@ -7,15 +7,24 @@ defmodule IexcatWeb.AppLive do
 
   It follows `"project:<id>"` to refresh notes and memory when the files
   change, and `"session:<id>"` for the orb state, captions and toasts sent by
-  the live session process. The voice client (`phx-hook="Voice"`) is attached
-  in the browser with `data-token` (a `"voice"` `Phoenix.Token`),
-  `data-session-id` and `data-settings` on `#talk`.
+  the live session process. The session's web searches that are running or
+  waiting are listed under the caption (`#searches`, a stream), read again
+  from the database on every `{:searches_changed, id}` there. The voice
+  client (`phx-hook="Voice"`) is attached in the browser with `data-token`
+  (a `"voice"` `Phoenix.Token`), `data-session-id` and `data-settings` on
+  `#talk`; it also sends the list's clicks and × to the session.
+
+  `"workspace"` keeps the rail in step with other tabs: projects and sessions
+  created, renamed, pinned or deleted anywhere reload it, and when the open
+  session is deleted another one opens (see `sync/1`). The rail's context
+  menu (`phx-hook="SidebarMenu"`) pushes `edit_name`, `pin_*`, `delete_*`
+  and `new_session`.
   """
   use IexcatWeb, :live_view
 
   import IexcatWeb.WorkspaceComponents
 
-  alias Iexcat.{Auth, Projects, Sessions, Settings}
+  alias Iexcat.{Auth, Projects, Searches, Sessions, Settings}
 
   @tabs %{"notes" => :notes, "memory" => :memory, "transcript" => :transcript}
   @orb_states [:idle, :listening, :thinking, :speaking, :chatting]
@@ -23,10 +32,16 @@ defmodule IexcatWeb.AppLive do
 
   @impl true
   def mount(_params, session, socket) do
-    if connected?(socket), do: Phoenix.PubSub.subscribe(Iexcat.PubSub, "settings")
+    if connected?(socket) do
+      Phoenix.PubSub.subscribe(Iexcat.PubSub, "settings")
+      Phoenix.PubSub.subscribe(Iexcat.PubSub, "workspace")
+    end
 
     {:ok,
-     assign(socket,
+     socket
+     |> stream_configure(:searches, dom_id: &"search-#{&1.id}")
+     |> stream(:searches, [])
+     |> assign(
        device_id: Map.fetch!(session, "device_id"),
        projects: [],
        project: nil,
@@ -47,6 +62,9 @@ defmodule IexcatWeb.AppLive do
        direction: nil,
        adding_project: false,
        project_form: project_form(),
+       # {:session | :project, id} while a rail name is a field (rename_form).
+       renaming: nil,
+       rename_form: nil,
        topics: [],
        seen: %{},
        files_rev: 0,
@@ -62,7 +80,11 @@ defmodule IexcatWeb.AppLive do
 
   @impl true
   def handle_params(%{"session_id" => id}, _uri, socket) do
-    {:noreply, socket |> refresh_shell() |> open_session(Sessions.get_session!(id))}
+    case Sessions.get_session(id) do
+      # Deleted (an old tab, a bookmark, Back): the root opens the latest one.
+      nil -> {:noreply, push_navigate(socket, to: ~p"/", replace: true)}
+      session -> {:noreply, socket |> refresh_shell() |> open_session(session)}
+    end
   end
 
   def handle_params(_params, _uri, %{assigns: %{live_action: :index}} = socket) do
@@ -104,9 +126,17 @@ defmodule IexcatWeb.AppLive do
     end
   end
 
+  # The project menu's New session names its project; the rail's and the
+  # sheet's buttons use the open one.
+  def handle_event("new_session", %{"project_id" => id}, socket) do
+    case fetch(:project, id) do
+      nil -> {:noreply, sync(socket)}
+      project -> {:noreply, new_session(socket, project)}
+    end
+  end
+
   def handle_event("new_session", _params, %{assigns: %{project: %{} = project}} = socket) do
-    {:ok, session} = Sessions.create_session(project.id)
-    {:noreply, socket |> assign(pane_tab: :notes) |> push_patch(to: ~p"/s/#{session.id}")}
+    {:noreply, new_session(socket, project)}
   end
 
   def handle_event("select_session", %{"id" => id}, socket) do
@@ -114,22 +144,79 @@ defmodule IexcatWeb.AppLive do
     {:noreply, socket |> assign(pane_tab: :transcript) |> push_patch(to: ~p"/s/#{id}")}
   end
 
+  # A project opens on its first session in the rail, or a new one. The open
+  # one keeps its session, so a double-click on its name only renames it; from
+  # Settings, a click goes back to that session.
   def handle_event("select_project", %{"id" => id}, socket) do
-    project = Projects.get_project!(id)
+    %{project: open, session: session, live_action: action} = socket.assigns
+    open_id = open && open.id
 
-    session =
-      case Sessions.list_sessions(project.id) do
-        [latest | _] ->
-          latest
+    case fetch(:project, id) do
+      nil ->
+        {:noreply, sync(socket)}
 
-        [] ->
-          {:ok, session} = Sessions.create_session(project.id)
-          session
-      end
+      %{id: ^open_id} when action == :settings ->
+        {:noreply, push_patch(socket, to: ~p"/s/#{session.id}")}
 
-    {:noreply, push_patch(socket, to: ~p"/s/#{session.id}")}
+      %{id: ^open_id} ->
+        {:noreply, socket}
+
+      project ->
+        {:ok, session} = Sessions.first_or_create_session(project.id)
+        {:noreply, push_patch(socket, to: ~p"/s/#{session.id}")}
+    end
   end
 
+  ## Rail: rename in place, pin, delete (the context menu and double-click)
+
+  def handle_event("edit_name", %{"kind" => kind, "id" => id}, socket) do
+    kind = kind(kind)
+
+    case fetch(kind, id) do
+      nil ->
+        {:noreply, socket}
+
+      item ->
+        form = to_form(%{"id" => item.id, "name" => name_of(kind, item)})
+        {:noreply, assign(socket, renaming: {kind, item.id}, rename_form: form)}
+    end
+  end
+
+  def handle_event("cancel_rename", _params, socket),
+    do: {:noreply, socket |> focus_renamed() |> assign(renaming: nil)}
+
+  # The field in place saves on Enter (name) or blur (value).
+  def handle_event("rename_" <> kind, %{"id" => id} = params, socket)
+      when kind in ~w(session project) do
+    {:noreply, rename_in_place(socket, kind(kind), id, params["name"] || params["value"])}
+  end
+
+  def handle_event("pin_" <> kind, %{"id" => id, "pinned" => pinned}, socket)
+      when kind in ~w(session project) do
+    pinned? = pinned in [true, "true"]
+
+    case {kind, fetch(kind(kind), id)} do
+      {_, nil} -> nil
+      {"session", session} -> {:ok, _} = Sessions.pin_session(session, pinned?)
+      {"project", project} -> {:ok, _} = Projects.pin_project(project, pinned?)
+    end
+
+    {:noreply, sync(socket)}
+  end
+
+  # The menu asks for a second click first. Deleting the open session or
+  # project opens another one (sync/1).
+  def handle_event("delete_" <> kind, %{"id" => id}, socket) when kind in ~w(session project) do
+    case {kind, fetch(kind(kind), id)} do
+      {_, nil} -> :ok
+      {"session", session} -> :ok = Sessions.delete_session(session)
+      {"project", project} -> :ok = Projects.delete_project(project)
+    end
+
+    {:noreply, sync(socket)}
+  end
+
+  # The open session's title, above the orb and in the phone's top bar.
   def handle_event("rename_session", params, %{assigns: %{session: %{} = session}} = socket) do
     title = String.trim(params["title"] || params["value"] || "")
 
@@ -226,6 +313,11 @@ defmodule IexcatWeb.AppLive do
     {:noreply, assign(socket, chat_open: true)}
   end
 
+  # A search of the open session started, finished or left the list.
+  def handle_info({:searches_changed, id}, %{assigns: %{session: %{id: id}}} = socket) do
+    {:noreply, stream_searches(socket, id)}
+  end
+
   def handle_info({:caption, role, text, _final?}, socket) do
     {:noreply, assign(socket, caption: %{role: role, text: text})}
   end
@@ -239,6 +331,8 @@ defmodule IexcatWeb.AppLive do
   def handle_info({:clear_toast, ref}, %{assigns: %{toast: %{ref: ref} = toast}} = socket) do
     {:noreply, assign(socket, toast: %{toast | on: false})}
   end
+
+  def handle_info({:workspace_changed}, socket), do: {:noreply, sync(socket)}
 
   def handle_info({:settings_changed}, socket), do: {:noreply, refresh_settings(socket)}
 
@@ -287,6 +381,114 @@ defmodule IexcatWeb.AppLive do
           :error,
           "The assistant changed the #{kind} while you were editing, so your edit wasn't saved."
         )
+    end
+  end
+
+  ## The rail
+
+  defp new_session(socket, project) do
+    {:ok, session} = Sessions.create_session(project.id)
+    socket |> assign(pane_tab: :notes) |> push_patch(to: ~p"/s/#{session.id}")
+  end
+
+  defp kind("session"), do: :session
+  defp kind("project"), do: :project
+  defp kind(_other), do: nil
+
+  defp parse_id(id) do
+    case Integer.parse(to_string(id)) do
+      {id, ""} -> id
+      _ -> nil
+    end
+  end
+
+  # The session or project an event names, if it still exists.
+  defp fetch(kind, id) do
+    case {kind, parse_id(id)} do
+      {_kind, nil} -> nil
+      {:session, id} -> Sessions.get_session(id)
+      {:project, id} -> Projects.get_project(id)
+      _ -> nil
+    end
+  end
+
+  defp name_of(:session, session), do: session.title
+  defp name_of(:project, project), do: project.name
+
+  # Only the item being renamed is saved: the blur that follows Enter or
+  # Escape (as the field leaves the page) finds the rename over. An empty or
+  # too long name keeps the old one.
+  defp rename_in_place(socket, kind, id, name) do
+    if socket.assigns.renaming == {kind, parse_id(id)} do
+      name = String.trim(name || "")
+      item = fetch(kind, id)
+
+      if item && name not in ["", name_of(kind, item)] do
+        case kind do
+          :session -> Sessions.rename_session(item, name)
+          :project -> Projects.rename_project(item, name)
+        end
+      end
+
+      socket |> focus_renamed() |> assign(renaming: nil) |> sync()
+    else
+      socket
+    end
+  end
+
+  # The rename field is leaving the page: names its item in the rail and in the
+  # sheet, for the SidebarMenu hook to focus if the keyboard left the field.
+  # Enter saves by the field's blur first, so both ways of saving send this.
+  defp focus_renamed(%{assigns: %{renaming: {kind, id}}} = socket),
+    do: push_event(socket, "focus_item", %{ids: ["#{kind}-#{id}", "sheet-#{kind}-#{id}"]})
+
+  defp focus_renamed(socket), do: socket
+
+  # After a create, rename, pin or delete, here or in another tab: reloads
+  # the rail and the open session's title and project name. When the open
+  # session is gone, opens another (reopen/2).
+  defp sync(%{assigns: %{session: nil}} = socket),
+    do: assign(socket, projects: Projects.list_projects())
+
+  defp sync(%{assigns: %{session: current}} = socket) do
+    projects = Projects.list_projects()
+    socket = assign(socket, projects: projects)
+
+    case Sessions.get_session(current.id) do
+      nil ->
+        reopen(socket, current.project_id)
+
+      session ->
+        assign(socket,
+          session: session,
+          project: Enum.find(projects, &(&1.id == session.project_id)),
+          sessions: Sessions.list_sessions(session.project_id),
+          page_title: session.title
+        )
+    end
+  end
+
+  # The open session was deleted: open the first session of its project, or
+  # of the first project when that project went too, creating one when it has
+  # none. With no project left, the empty state. Settings stays open.
+  defp reopen(socket, project_id) do
+    projects = socket.assigns.projects
+    project = Enum.find(projects, &(&1.id == project_id)) || List.first(projects)
+    settings? = socket.assigns.live_action == :settings
+
+    case project do
+      nil when settings? ->
+        close_session(socket)
+
+      nil ->
+        push_patch(socket, to: ~p"/")
+
+      project ->
+        {:ok, session} = Sessions.first_or_create_session(project.id)
+
+        if settings?,
+          do: open_session(socket, session),
+          else: push_patch(socket, to: ~p"/s/#{session.id}")
     end
   end
 
@@ -369,9 +571,11 @@ defmodule IexcatWeb.AppLive do
       transcript: Sessions.transcript(session.id),
       page_title: session.title
     )
+    |> stream_searches(session.id)
     |> then(fn s ->
       if switched?,
-        do: assign(s, orb_state: :idle, caption: nil, toast: nil, chat_open: false),
+        do:
+          assign(s, orb_state: :idle, caption: nil, toast: nil, chat_open: false, renaming: nil),
         else: s
     end)
   end
@@ -388,21 +592,33 @@ defmodule IexcatWeb.AppLive do
       transcript: [],
       orb_state: :idle,
       caption: nil,
+      renaming: nil,
       page_title: nil
     )
+    |> stream(:searches, [], reset: true)
   end
 
-  # The session title (set from the first thing said), its place in the rail
-  # and the transcript change as turns are saved.
-  defp refresh_session(%{assigns: %{session: %{id: id}}} = socket) do
-    session = Sessions.get_session!(id)
+  # The session's searches that are running or waiting to be read out, read
+  # again in full: a search can change status or leave the list.
+  defp stream_searches(socket, session_id),
+    do: stream(socket, :searches, Searches.visible(session_id), reset: true)
 
-    assign(socket,
-      session: session,
-      sessions: Sessions.list_sessions(session.project_id),
-      transcript: Sessions.transcript(id),
-      page_title: session.title
-    )
+  # The session title (set from the first thing said), its place in the rail
+  # and the transcript change as turns are saved. A session deleted in
+  # another tab may still send a late event: sync/1 then opens another.
+  defp refresh_session(%{assigns: %{session: %{id: id}}} = socket) do
+    case Sessions.get_session(id) do
+      nil ->
+        sync(socket)
+
+      session ->
+        assign(socket,
+          session: session,
+          sessions: Sessions.list_sessions(session.project_id),
+          transcript: Sessions.transcript(id),
+          page_title: session.title
+        )
+    end
   end
 
   defp refresh_session(socket), do: socket
@@ -425,6 +641,11 @@ defmodule IexcatWeb.AppLive do
   end
 
   ## Template helpers
+
+  # The chat thread's messages: the last 20 said or typed. Tool and event
+  # rows aren't shown, so they don't take a place among them.
+  defp chat_messages(transcript),
+    do: transcript |> Enum.filter(&(&1.role in ["assistant", "user"])) |> Enum.take(-20)
 
   defp action_label(:idle), do: "Start voice mode"
   defp action_label(:chatting), do: "Stop reply"

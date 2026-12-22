@@ -52,7 +52,65 @@ defmodule Iexcat.KeysTest do
     assert {:error, %ProviderError{provider: :brain, kind: :auth}} =
              Keys.with_rotation("brain", [], fn _ -> :ok end)
 
+    for {name, provider} <- [{"tavily", :tavily}, {"brave", :brave}] do
+      assert {:error, %ProviderError{provider: ^provider, kind: :auth}} =
+               Keys.with_rotation(name, [], fn _ -> :ok end)
+    end
+
     assert Keys.in_use("groq", []) == nil
+  end
+
+  test "a forgotten provider starts again from its first key" do
+    keys = ["key_one", "key_two"]
+
+    works_second = fn key ->
+      if key == "key_two", do: :ok, else: {:error, %ProviderError{kind: :auth}}
+    end
+
+    assert {:ok, [0, 1]} = rotate("groq", keys, works_second)
+    assert {:ok, [1]} = rotate("groq", keys, works_second)
+    assert :ok = rotate("elevenlabs", keys, works_second) |> elem(0)
+
+    assert Keys.forget("groq") == :ok
+    assert Keys.in_use("groq", keys) == nil
+    assert {:ok, [0, 1]} = rotate("groq", keys, works_second)
+    # Other providers keep theirs.
+    assert Keys.in_use("elevenlabs", keys) == 1
+  end
+
+  # A reply holds its own copy of the list, so a call on the old order can
+  # finish after the keys were reordered (and forgotten).
+  test "a key that worked in the old order is not tried first in a new one" do
+    [a, b] = old = ["key_a", "key_b"]
+    new = [b, a]
+    works = fn _key -> :ok end
+
+    assert {:ok, [0]} = rotate("groq", old, works)
+    assert Keys.in_use("groq", old) == 0
+    assert Keys.in_use("groq", new) == nil
+
+    :ok = Keys.forget("groq")
+    # The in-flight reply's next piece, on its copy of the old order.
+    assert {:ok, [0]} = rotate("groq", old, works)
+
+    assert Keys.in_use("groq", new) == nil
+    assert {:ok, [0]} = rotate("groq", new, works)
+    assert Keys.in_use("groq", new) == 0
+    # The same list again keeps its working key.
+    assert {:ok, [0]} = rotate("groq", new, works)
+  end
+
+  test "adding or removing another key keeps the working key, reordering doesn't" do
+    [a, b, c] = ["key_a", "key_b", "key_c"]
+    works_b = fn key -> if key == b, do: :ok, else: {:error, %ProviderError{kind: :auth}} end
+
+    assert {:ok, [0, 1]} = rotate("groq", [a, b, c], works_b)
+    assert Keys.in_use("groq", [a, b]) == 1
+    assert Keys.in_use("groq", [a, b, c, "key_d"]) == 1
+    assert Keys.in_use("groq", [c, a, b]) == nil
+    assert Keys.in_use("groq", [b, a]) == nil
+    # Straight to the working key after a removal.
+    assert {:ok, [1]} = rotate("groq", [a, b], works_b)
   end
 
   # Every key is limited on the first pass only. The wait Groq names is

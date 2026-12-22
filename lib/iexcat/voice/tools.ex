@@ -1,8 +1,15 @@
 defmodule Iexcat.Voice.Tools do
   @moduledoc """
-  The assistant's tools: `save_memory` appends a bullet to `MEMORY.md` and
-  `update_notes` replaces `AGENTS.md`. Both write through `Iexcat.Projects`,
-  which broadcasts the change.
+  The assistant's tools, offered per feature.
+
+  Memory (`definitions/0`): `save_memory` appends a bullet to `MEMORY.md`
+  and `update_notes` replaces `AGENTS.md`. Both write through
+  `Iexcat.Projects`, which broadcasts the change, and `run/3` runs them.
+
+  Web search (`search/0`): `web_search` starts a search in the background
+  and `search_details` reads the results of finished ones. Only their
+  definitions are here: they belong to the session, so `run/3` doesn't run
+  them.
   """
 
   alias Iexcat.Projects
@@ -35,8 +42,61 @@ defmodule Iexcat.Voice.Tools do
     }
   }
 
+  # Both search tools take a list, since some models make one tool call per
+  # response (Groq's gpt-oss): one call has to be able to ask for several
+  # searches, or to read all their results.
+  @web_search %{
+    name: "web_search",
+    description:
+      "Search the web in the background. Use it when the user asks you to search the web or " <>
+        "look something up, or asks about something current you can't know. Each result " <>
+        "arrives later as an automatic notice.",
+    parameters: %{
+      "type" => "object",
+      "properties" => %{
+        "queries" => %{
+          "type" => "array",
+          "items" => %{"type" => "string"},
+          "description" =>
+            "What to search the web for: one query for each thing the user asked about. " <>
+              "Any number run at the same time."
+        },
+        "say" => %{
+          "type" => "string",
+          "description" =>
+            "One short sentence in the user's language telling them you're searching " <>
+              "and will report back."
+        }
+      },
+      "required" => ["queries", "say"]
+    }
+  }
+
+  @search_details %{
+    name: "search_details",
+    description:
+      "Read the results of finished web searches in this conversation, to answer a " <>
+        "question about them.",
+    parameters: %{
+      "type" => "object",
+      "properties" => %{
+        "ids" => %{
+          "type" => "array",
+          "items" => %{"type" => "integer"},
+          "description" => "The numbers of the searches to read, all in one call."
+        }
+      },
+      "required" => ["ids"]
+    }
+  }
+
+  @doc "The memory tools."
   @spec definitions() :: [Iexcat.Brain.Request.tool()]
   def definitions, do: [@save_memory, @update_notes]
+
+  @doc "The web search tools."
+  @spec search() :: [Iexcat.Brain.Request.tool()]
+  def search, do: [@web_search, @search_details]
 
   @doc false
   def save_memory, do: @save_memory

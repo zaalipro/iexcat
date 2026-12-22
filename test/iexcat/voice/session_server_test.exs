@@ -2,6 +2,7 @@ defmodule Iexcat.Voice.SessionServerTest do
   use Iexcat.DataCase
 
   import ExUnit.CaptureLog
+  import Test.SessionHelpers
 
   alias Iexcat.{Projects, ProviderError, Sessions, Settings}
   alias Iexcat.Voice.SessionServer
@@ -65,8 +66,10 @@ defmodule Iexcat.Voice.SessionServerTest do
   end
 
   # What the held reply said, and how it ended, reach the client in order once
-  # the speech turns out blank or cannot be transcribed.
+  # the speech turns out blank or cannot be transcribed. Groq's keyless
+  # failures log warnings, which are captured.
   for turn <- [:blank, :failed] do
+    @tag :capture_log
     test "after a #{turn} turn the held reply's output arrives in order", %{session: session} do
       pid = hold_reply(session)
       answer_and_end(pid, 1, @answer)
@@ -83,8 +86,10 @@ defmodule Iexcat.Voice.SessionServerTest do
   # Speech that starts while the held turn is transcribed waits until then.
   # It must hold the reply in turn, not let it go on and then cancel it as
   # if the user had heard it. That speech ends before or after the transcript.
+  # Groq's keyless failures log warnings, which are captured.
   for turn <- [:blank, :failed], ends <- [:meanwhile, :later] do
     @tag ends: ends
+    @tag :capture_log
     test "speech during a #{turn} held turn's transcription keeps the reply held (ends #{ends})",
          %{session: session, ends: ends} do
       pid = hold_reply(session)
@@ -132,6 +137,68 @@ defmodule Iexcat.Voice.SessionServerTest do
     send(tab, {:client, :turn_start})
     assert_receive {:tab, {:state, :listening}}
     refute_receive {:brain_closed, 2}, 300
+  end
+
+  # The hold key pressed again while the last hold is transcribed waits for
+  # the transcript, and the browser keeps its audio open until "listening"
+  # answers it. A crashed transcription must not drop that press.
+  @tag :capture_log
+  test "a rehold that waits behind a crashed transcription still starts its turn",
+       %{session: session} do
+    put_brain(silent_brain())
+    put_speech(held_transcriptions())
+    pid = start_session(session)
+    SessionServer.client(pid, :ptt_start)
+    assert_receive {:session_event, {:state, :listening}}
+
+    speak_words(pid)
+    assert_receive {:session_event, {:state, :thinking}}
+    assert_receive {:http_request, :speech, %{path: "/audio/transcriptions"}}, 5_000
+
+    SessionServer.client(pid, :ptt_start)
+    assert %{transcribing: %Task{pid: task}, deferred: [:ptt_start]} = :sys.get_state(pid)
+    Process.exit(task, :kill)
+
+    assert events_until(:listening) == [
+             {:error, "Something went wrong with that reply. Try again."},
+             {:state, :idle},
+             {:state, :listening}
+           ]
+
+    assert %{one_shot: true, ears: %{}, transcribing: nil, deferred: []} = :sys.get_state(pid)
+  end
+
+  # Speech that starts while the held turn is transcribed is heard before the
+  # held reply goes on, also when that transcription crashes. Letting the
+  # reply go on first would show what it said, then cut it off.
+  @tag :capture_log
+  test "speech during a held turn's crashed transcription keeps the reply held",
+       %{session: session} do
+    put_speech(held_transcriptions())
+    pid = hold_reply(session)
+    answer_and_end(pid, 1, @answer)
+    # A tone, loud enough to be sent to be transcribed.
+    speech(pid, :failed)
+    SessionServer.client(pid, :turn_end)
+    assert_receive {:session_event, {:state, :thinking}}
+    assert_receive {:http_request, :speech, %{path: "/audio/transcriptions"}}, 5_000
+
+    SessionServer.client(pid, :turn_start)
+    speech(pid, :blank)
+    assert %{transcribing: %Task{pid: task}} = :sys.get_state(pid)
+    Process.exit(task, :kill)
+
+    assert events_until(:listening) == [
+             {:error, "Something went wrong with that reply. Try again."},
+             {:state, :listening}
+           ]
+
+    assert %{held: [_ | _], ears: %{}} = :sys.get_state(pid)
+
+    # That turn is blank, so the held reply goes on.
+    SessionServer.client(pid, :turn_end)
+    assert events_until(:listening) == [{:state, :thinking} | released()]
+    refute_receive {:session_event, _event}, 200
   end
 
   # Stopping a held reply stops it as if it were still thinking: nothing it
@@ -304,12 +371,6 @@ defmodule Iexcat.Voice.SessionServerTest do
     assert digits(Projects.read_memory(project)) =~ "12345"
   end
 
-  defp start_session(session) do
-    pid = start_supervised!({SessionServer, session.id})
-    %{state: :idle} = SessionServer.attach(pid, self())
-    pid
-  end
-
   # A voice reply that the user started talking over while it was thinking,
   # so it is held. Its Brain request is the first. The Mouth is Groq with no
   # key: the reply shows its first sentence, then fails to speak it.
@@ -351,16 +412,6 @@ defmodule Iexcat.Voice.SessionServerTest do
 
   defp no_groq_key, do: ProviderError.message(%ProviderError{provider: :groq, kind: :auth})
 
-  # The session's events to this client, up to and including {:state, state}.
-  defp events_until(state) do
-    receive do
-      {:session_event, {:state, ^state} = event} -> [event]
-      {:session_event, event} -> [event | events_until(state)]
-    after
-      5_000 -> flunk("no #{state} state")
-    end
-  end
-
   # Another client: it forwards what the session sends it as {:tab, event}
   # and sends the session the {:client, event} the test gives it.
   defp start_tab(pid) do
@@ -375,17 +426,6 @@ defmodule Iexcat.Voice.SessionServerTest do
     end
 
     tab(pid, test)
-  end
-
-  defp put_brain(base_url, model \\ "test-model") do
-    brain = %{
-      "format" => "openai_chat",
-      "base_url" => base_url,
-      "model" => model,
-      "effort" => nil
-    }
-
-    :ok = Settings.put(["brain"], brain)
   end
 
   defp put_groq_brain do
@@ -408,85 +448,18 @@ defmodule Iexcat.Voice.SessionServerTest do
 
   defp digits(text), do: String.replace(text, ~r/\D/, "")
 
-  # A Brain endpoint that never answers unless told to (answer/2), so a reply
-  # stays thinking. The test gets {:brain_request, n, body} for each request
-  # and {:brain_closed, n} once that request's connection closes.
-  defp silent_brain do
-    test = self()
-    {:ok, listen} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
-    {:ok, port} = :inet.port(listen)
-    start_supervised!({Task, fn -> accept(listen, test, 1) end})
-    "http://127.0.0.1:#{port}/v1"
-  end
+  # A Brain endpoint that never answers unless told to (answer_and_end/3), so
+  # a reply stays thinking. The test gets {:brain_request, n, body} for each
+  # request and {:brain_closed, n} once that request's connection closes.
+  defp silent_brain, do: Test.FakeBrain.start()
 
-  defp accept(listen, test, n) do
-    {:ok, socket} = :gen_tcp.accept(listen)
-    send(test, {:brain_request, n, read_request(socket, "")})
-    watcher = spawn_link(fn -> watch(socket, test, n) end)
-    :ok = :gen_tcp.controlling_process(socket, watcher)
-    send(test, {:brain_conn, n, watcher})
-    send(watcher, :go)
-    accept(listen, test, n + 1)
-  end
-
-  # Makes request n stream `text` as its whole answer.
-  defp answer(n, text) do
-    assert_receive {:brain_conn, ^n, conn}, 5_000
-    send(conn, {:answer, text})
-  end
-
-  # Answers request n and waits until the session has the reply task's result.
-  defp answer_and_end(pid, n, text) do
-    %{task: %Task{pid: task}} = :sys.get_state(pid)
-    ref = Process.monitor(task)
-    answer(n, text)
-    assert_receive {:DOWN, ^ref, :process, ^task, :normal}, 5_000
-    _ = :sys.get_state(pid)
-  end
-
-  defp read_request(socket, data) do
-    with [head, body] <- :binary.split(data, "\r\n\r\n"),
-         [_, length] <- Regex.run(~r/\r\ncontent-length: *(\d+)/i, head),
-         true <- byte_size(body) >= String.to_integer(length) do
-      Jason.decode!(body)
-    else
-      _ ->
-        {:ok, more} = :gen_tcp.recv(socket, 0, 5_000)
-        read_request(socket, data <> more)
-    end
-  end
-
-  defp watch(socket, test, n) do
-    receive do
-      :go -> :ok = :inet.setopts(socket, active: true)
-    end
-
-    watch_closed(socket, test, n)
-  end
-
-  defp watch_closed(socket, test, n) do
-    receive do
-      {:answer, text} ->
-        chunk = Jason.encode!(%{choices: [%{delta: %{content: text}}]})
-        body = "data: #{chunk}\n\ndata: [DONE]\n\n"
-
-        :ok =
-          :gen_tcp.send(socket, [
-            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n",
-            "content-length: #{byte_size(body)}\r\nconnection: close\r\n\r\n",
-            body
-          ])
-
-        :gen_tcp.close(socket)
-
-      {:tcp, ^socket, _data} ->
-        watch_closed(socket, test, n)
-
-      {:tcp_closed, ^socket} ->
-        send(test, {:brain_closed, n})
-
-      {:tcp_error, ^socket, _reason} ->
-        send(test, {:brain_closed, n})
-    end
+  # A Groq endpoint that never answers a transcription, so the session stays
+  # transcribing, and that rejects the key for speech, as hold_reply/1's
+  # keyless Mouth fails. The test gets {:http_request, :speech, req}.
+  defp held_transcriptions do
+    Test.FakeHttp.start(:speech, fn
+      %{path: "/audio/transcriptions"} -> :hold
+      _req -> {401, [{"content-type", "application/json"}], ~s({"error":{"message":"Bad key"}})}
+    end)
   end
 end

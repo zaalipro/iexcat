@@ -16,6 +16,8 @@
       session={@session}
       adding_project={@adding_project}
       project_form={@project_form}
+      renaming={@renaming}
+      rename_form={@rename_form}
     />
 
     <main
@@ -99,8 +101,7 @@
           <div :if={@chat_open} id="chat-thread" role="log" aria-label="Conversation messages">
             <div>
               <p
-                :for={msg <- Enum.take(@transcript, -20)}
-                :if={msg.role in ["assistant", "user"]}
+                :for={msg <- chat_messages(@transcript)}
                 id={"chat-message-#{msg.id}"}
                 class={["chat-message", msg.role == "user" && "you"]}
               >
@@ -126,6 +127,7 @@
               <% true -> %>
             <% end %>
           </div>
+          <.searches searches={@streams.searches} voice_off={@orb_state == :idle} />
           <p id="voice-note" class="voice-note" phx-update="ignore" role="status"></p>
         <% else %>
           <div class="empty" id="empty-state">
@@ -238,7 +240,10 @@
       session={@session}
       adding_project={@adding_project}
       project_form={@project_form}
+      renaming={@renaming}
+      rename_form={@rename_form}
     />
+    <.sidebar_menu />
     <button class="pill" id="pill" phx-click={close_sheets()} aria-label="Back to conversation">
       <canvas
         id="mini-orb"

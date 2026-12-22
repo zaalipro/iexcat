@@ -1,14 +1,16 @@
 defmodule IexcatWeb.WorkspaceComponents do
   @moduledoc """
   Pieces of the app shell: the project rail (laptop), the projects sheet and
-  top bar (phone), the Notes/Memory/Transcript pane, the new-project form and
-  the mockup's line icons.
+  top bar (phone), their context menu and rename field, the
+  Notes/Memory/Transcript pane, the list of web searches under the caption,
+  the new-project form and the mockup's line icons.
 
   Markup, class names and copy follow the approved mockups in
   `docs/ui/iexcat-ui-proposal.html`.
   """
   use IexcatWeb, :html
 
+  alias Iexcat.Searches
   alias Phoenix.LiveView.JS
 
   @doc "Closes the phone sheets (projects, notes/memory, transcript)."
@@ -21,12 +23,19 @@ defmodule IexcatWeb.WorkspaceComponents do
 
   ## Rail (1024 px and wider)
 
+  # Every project and session in the rail and the phone sheet carries
+  # data-menu, data-id and data-pinned for the context menu (sidebar_menu/1);
+  # projects also carry data-sessions for its delete warning. While
+  # `renaming` is {:session | :project, id}, that item is a field instead.
+
   attr :projects, :list, required: true
   attr :project, :any, required: true
   attr :sessions, :list, required: true
   attr :session, :any, required: true
   attr :adding_project, :boolean, required: true
   attr :project_form, :any, required: true
+  attr :renaming, :any, default: nil
+  attr :rename_form, :any, default: nil
 
   def rail(assigns) do
     ~H"""
@@ -53,26 +62,56 @@ defmodule IexcatWeb.WorkspaceComponents do
       />
       <nav class="projects">
         <%= for p <- @projects do %>
-          <button
-            id={"project-#{p.id}"}
-            class={["proj", open?(p, @project) && "open"]}
-            phx-click="select_project"
-            phx-value-id={p.id}
-            aria-current={open?(p, @project) && "true"}
-          >
-            {p.name}<small>{sessions_label(p.session_count)}</small>
-          </button>
-          <div :if={open?(p, @project)} class="sessions">
+          <%= if @renaming == {:project, p.id} do %>
+            <.rename_field
+              id={"rename-project-#{p.id}"}
+              event="rename_project"
+              form={@rename_form}
+              label="Project name"
+              class="proj-rename"
+            />
+          <% else %>
             <button
-              :for={s <- @sessions}
-              id={"session-#{s.id}"}
-              class={["sess", current?(s, @session) && "on"]}
-              phx-click="select_session"
-              phx-value-id={s.id}
-              aria-current={current?(s, @session) && "true"}
+              id={"project-#{p.id}"}
+              class={["proj", open?(p, @project) && "open"]}
+              phx-click="select_project"
+              phx-value-id={p.id}
+              aria-current={open?(p, @project) && "true"}
+              data-menu="project"
+              data-id={p.id}
+              data-pinned={to_string(p.pinned_at != nil)}
+              data-sessions={p.session_count}
+              aria-keyshortcuts="Shift+F10"
             >
-              <i></i>{s.title}
+              {p.name}<.pin_mark :if={p.pinned_at} /><small>{sessions_label(p.session_count)}</small>
             </button>
+          <% end %>
+          <div :if={open?(p, @project)} class="sessions">
+            <%= for s <- @sessions do %>
+              <%= if @renaming == {:session, s.id} do %>
+                <.rename_field
+                  id={"rename-session-#{s.id}"}
+                  event="rename_session"
+                  form={@rename_form}
+                  label="Session name"
+                  class="sess-rename"
+                />
+              <% else %>
+                <button
+                  id={"session-#{s.id}"}
+                  class={["sess", current?(s, @session) && "on"]}
+                  phx-click="select_session"
+                  phx-value-id={s.id}
+                  aria-current={current?(s, @session) && "true"}
+                  data-menu="session"
+                  data-id={s.id}
+                  data-pinned={to_string(s.pinned_at != nil)}
+                  aria-keyshortcuts="Shift+F10"
+                >
+                  <i></i>{s.title}<.pin_mark :if={s.pinned_at} />
+                </button>
+              <% end %>
+            <% end %>
             <button class="sess add" id="new-session" phx-click="new_session">
               <i></i>New session
             </button>
@@ -147,7 +186,11 @@ defmodule IexcatWeb.WorkspaceComponents do
   attr :session, :any, required: true
   attr :adding_project, :boolean, required: true
   attr :project_form, :any, required: true
+  attr :renaming, :any, default: nil
+  attr :rename_form, :any, default: nil
 
+  # A long press on a project or session opens the same context menu as a
+  # right-click on the rail.
   def project_sheet(assigns) do
     ~H"""
     <div class="proj-sheet" id="proj-sheet" role="dialog" aria-label="Projects and sessions">
@@ -162,30 +205,73 @@ defmodule IexcatWeb.WorkspaceComponents do
           focus
         />
         <div :for={p <- @projects} class="group">
+          <%= cond do %>
+            <% @renaming == {:project, p.id} -> %>
+              <.rename_field
+                id={"sheet-rename-project-#{p.id}"}
+                event="rename_project"
+                form={@rename_form}
+                label="Project name"
+                class="g-rename"
+              />
+            <% open?(p, @project) -> %>
+              <div
+                class="g-head"
+                id={"sheet-project-#{p.id}"}
+                data-menu="project"
+                data-id={p.id}
+                data-pinned={to_string(p.pinned_at != nil)}
+                data-sessions={p.session_count}
+              >
+                {p.name}
+                <span><.pin_mark :if={p.pinned_at} />{sessions_label(p.session_count)}</span>
+              </div>
+            <% true -> %>
+              <button
+                class="g-head"
+                id={"sheet-project-#{p.id}"}
+                phx-click={JS.push("select_project", value: %{id: p.id}) |> close_sheets()}
+                data-menu="project"
+                data-id={p.id}
+                data-pinned={to_string(p.pinned_at != nil)}
+                data-sessions={p.session_count}
+                aria-keyshortcuts="Shift+F10"
+              >
+                {p.name}
+                <span><.pin_mark :if={p.pinned_at} />{sessions_label(p.session_count)}</span>
+              </button>
+          <% end %>
           <%= if open?(p, @project) do %>
-            <div class="g-head">{p.name} <span>{sessions_label(p.session_count)}</span></div>
-            <button
-              :for={s <- @sessions}
-              id={"sheet-session-#{s.id}"}
-              class={["row", current?(s, @session) && "now"]}
-              phx-click={JS.push("select_session", value: %{id: s.id}) |> close_sheets()}
-            >
-              {s.title} <span>{when_label(s, @session)}</span>
-            </button>
+            <%= for s <- @sessions do %>
+              <%= if @renaming == {:session, s.id} do %>
+                <.rename_field
+                  id={"sheet-rename-session-#{s.id}"}
+                  event="rename_session"
+                  form={@rename_form}
+                  label="Session name"
+                  class="row-rename"
+                />
+              <% else %>
+                <button
+                  id={"sheet-session-#{s.id}"}
+                  class={["row", current?(s, @session) && "now"]}
+                  phx-click={JS.push("select_session", value: %{id: s.id}) |> close_sheets()}
+                  data-menu="session"
+                  data-id={s.id}
+                  data-pinned={to_string(s.pinned_at != nil)}
+                  aria-keyshortcuts="Shift+F10"
+                >
+                  {s.title}
+                  <span><.pin_mark :if={s.pinned_at} />{when_label(s, @session)}</span>
+                </button>
+              <% end %>
+            <% end %>
             <button
               class="row add"
               id="sheet-new-session"
               phx-click={JS.push("new_session") |> close_sheets()}
             >
               New session
-            </button>
-          <% else %>
-            <button
-              class="g-head"
-              id={"sheet-project-#{p.id}"}
-              phx-click={JS.push("select_project", value: %{id: p.id}) |> close_sheets()}
-            >
-              {p.name} <span>{sessions_label(p.session_count)}</span>
             </button>
           <% end %>
         </div>
@@ -288,7 +374,9 @@ defmodule IexcatWeb.WorkspaceComponents do
   @doc """
   Transcript rows in order: compacted messages, then the summary marker (when
   the session was compacted), then the active ones. Tool results become a
-  short note; empty messages are left out.
+  short note, and so do web searches: the ones a call started or found
+  running, and each result (an `event` row, whose text isn't shown). Other
+  search rows are left out, and so are empty messages.
   """
   def transcript_rows(messages, summary) do
     {compacted, active} = Enum.split_while(messages, & &1.compacted)
@@ -296,15 +384,94 @@ defmodule IexcatWeb.WorkspaceComponents do
     Enum.flat_map(compacted, &row/1) ++ marker ++ Enum.flat_map(active, &row/1)
   end
 
-  defp row(%{role: "tool", tool_name: "save_memory", id: id}),
+  # Labelled by the row's result (Iexcat.Voice.Tools.run/3): a refused call,
+  # or one with bad arguments, saved nothing.
+  defp row(%{role: "tool", tool_name: "save_memory", content: "Saved to memory.", id: id}),
     do: [{:note, id, "Saved to memory"}]
 
-  defp row(%{role: "tool", tool_name: "update_notes", id: id}), do: [{:note, id, "Notes updated"}]
+  defp row(%{role: "tool", tool_name: "save_memory", id: id}),
+    do: [{:note, id, "Memory not saved"}]
+
+  defp row(%{role: "tool", tool_name: "update_notes", content: "Notes updated.", id: id}),
+    do: [{:note, id, "Notes updated"}]
+
+  defp row(%{role: "tool", tool_name: "update_notes", id: id}),
+    do: [{:note, id, "Notes not updated"}]
+
+  defp row(%{
+         role: "tool",
+         tool_name: "web_search",
+         tool_args: %{"_searching" => [_ | _] = queries},
+         id: id
+       }),
+       do: [{:note, id, "Searching the web: #{Enum.join(queries, "; ")}"}]
+
   defp row(%{role: "tool"}), do: []
+
+  defp row(%{role: "event", tool_args: args, id: id}) do
+    label = if args["failed"] == true, do: "Search failed: ", else: "Search result: "
+    [{:note, id, label <> Searches.clean_query(args["query"])}]
+  end
 
   defp row(%{content: content} = m) do
     if is_binary(content) and String.trim(content) != "", do: [{:msg, m}], else: []
   end
+
+  ## Web searches, under the caption
+
+  attr :searches, :any, required: true, doc: "the `:searches` stream of `Iexcat.Searches.Search`"
+  attr :voice_off, :boolean, required: true
+
+  @doc """
+  The session's web searches that are running or waiting to be read out
+  (`Iexcat.Searches.visible/1`). A waiting one is read out now when clicked,
+  and × removes any. The `Voice` hook sends both to the session over the
+  voice channel, by the item's `data-id`. A ready one always carries "turn
+  on voice to hear it", which CSS shows only under `voice-off`: the items
+  are a stream, so they aren't sent again when voice starts or stops.
+  """
+  def searches(assigns) do
+    ~H"""
+    <ul
+      id="searches"
+      phx-update="stream"
+      class={["searches", @voice_off && "voice-off"]}
+      role="list"
+      aria-label="Web searches"
+    >
+      <li
+        :for={{dom_id, s} <- @searches}
+        id={dom_id}
+        class={["search", "is-#{s.status}"]}
+        data-id={s.id}
+      >
+        <%= if s.status == "running" do %>
+          <span class="search-text">{search_label(s)}</span>
+        <% else %>
+          <button type="button" id={"#{dom_id}-read"} class="search-read" data-read>
+            <span class="sr-only">Read now: </span>
+            <span class="search-text">{search_label(s)}</span>
+            <span :if={s.status == "ready"} class="search-hint">turn on voice to hear it</span>
+          </button>
+        <% end %>
+        <button
+          type="button"
+          id={"#{dom_id}-remove"}
+          class="search-x"
+          data-cancel
+          aria-label={"Remove: #{s.query}"}
+        >
+          <.icon name="hero-x-mark" class="size-4" />
+        </button>
+      </li>
+    </ul>
+    """
+  end
+
+  defp search_label(%{status: "running", query: query}), do: "Searching: #{query}…"
+  defp search_label(%{status: "ready", query: query}), do: "Ready: #{query}"
+  defp search_label(%{status: "failed", query: query}), do: "Failed: #{query}"
+  defp search_label(%{status: "lost", query: query}), do: "Cut off by a restart: #{query}"
 
   ## New project form
 
@@ -335,6 +502,113 @@ defmodule IexcatWeb.WorkspaceComponents do
       </div>
       <p :for={{msg, _} <- @form[:name].errors} class="form-error" role="alert">{msg}</p>
     </.form>
+    """
+  end
+
+  ## Rename in place, pins and the context menu
+
+  attr :id, :string, required: true
+  attr :event, :string, required: true, doc: "rename_session or rename_project"
+  attr :form, :any, required: true, doc: "id and name of the item"
+  attr :label, :string, required: true
+  attr :class, :string, default: nil
+
+  @doc """
+  A rail or sheet name as a field. Enter or blur saves, Escape cancels, and
+  an empty name keeps the old one (AppLive). The text is selected on focus
+  (the `SidebarMenu` hook, through `data-rename`).
+  """
+  def rename_field(assigns) do
+    ~H"""
+    <%!-- The id goes as a phx-value: a control named "id" would shadow the
+    form's own id, and the patch then couldn't take the field off the page. --%>
+    <.form
+      for={@form}
+      id={@id}
+      class={["rename", @class]}
+      phx-submit={@event}
+      phx-value-id={@form[:id].value}
+    >
+      <.input
+        field={@form[:name]}
+        id={"#{@id}-input"}
+        class="rename-input"
+        aria-label={@label}
+        autocomplete="off"
+        maxlength="200"
+        data-rename
+        phx-mounted={JS.focus()}
+        phx-blur={@event}
+        phx-value-id={@form[:id].value}
+        phx-keydown="cancel_rename"
+        phx-key="Escape"
+      />
+    </.form>
+    """
+  end
+
+  defp pin_mark(assigns) do
+    ~H"""
+    <.icon name="hero-pin" class="pin-mark" /><span class="sr-only">(pinned)</span>
+    """
+  end
+
+  @doc """
+  The context menu of the projects and sessions in the rail and the phone
+  sheet, rendered once. The `SidebarMenu` hook (assets/js/sidebar_menu.js)
+  owns it: it opens on a right-click or a long press on a `data-menu` item,
+  shows the items for that kind, labels Pin or Unpin and pushes the chosen
+  action. Delete asks for a second click first.
+  """
+  def sidebar_menu(assigns) do
+    ~H"""
+    <div
+      id="sidebar-menu"
+      class="ctx-menu"
+      role="menu"
+      aria-label="Actions"
+      phx-hook="SidebarMenu"
+      phx-update="ignore"
+    >
+      <button type="button" role="menuitem" tabindex="-1" id="menu-rename" data-action="rename">
+        <.icon name="hero-pencil" class="size-4 ctx-icon" /><span>Rename</span>
+      </button>
+      <button type="button" role="menuitem" tabindex="-1" id="menu-pin" data-action="pin">
+        <.icon name="hero-pin" class="size-4 ctx-icon" /><span data-label>Pin</span>
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        tabindex="-1"
+        id="menu-new-session"
+        data-action="new_session"
+        data-kind="project"
+      >
+        <.icon name="hero-plus" class="size-4 ctx-icon" /><span>New session</span>
+      </button>
+      <div class="ctx-sep" role="separator"></div>
+      <button
+        type="button"
+        role="menuitem"
+        tabindex="-1"
+        id="menu-delete"
+        class="danger"
+        data-action="delete"
+      >
+        <.icon name="hero-trash" class="size-4 ctx-icon" />
+        <span><span data-label>Delete</span><small data-hint hidden></small></span>
+      </button>
+      <%!-- Not a form field: iOS raises the keyboard only for a focus made during
+           the tap, so on touch Rename focuses this until the name field appears. --%>
+      <input
+        id="menu-keyboard"
+        class="ctx-keyboard"
+        type="text"
+        tabindex="-1"
+        aria-hidden="true"
+        autocomplete="off"
+      />
+    </div>
     """
   end
 

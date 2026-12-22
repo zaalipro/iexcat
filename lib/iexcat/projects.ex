@@ -3,24 +3,38 @@ defmodule Iexcat.Projects do
   Projects and their `AGENTS.md` (notes) and `MEMORY.md` (memory) files under
   `<data_dir>/projects/<slug>/`. Every write is atomic and broadcasts
   `{:project_files_changed, project_id, :notes | :memory}` on `"project:<id>"`.
+
+  Creating, renaming, pinning and deleting a project broadcasts
+  `{:workspace_changed}` on `"workspace"`, so every open rail reloads.
   """
 
   import Ecto.Query
 
+  require Logger
+
   alias Iexcat.Repo
   alias Iexcat.Projects.Project
   alias Iexcat.Sessions.Session
+  alias Iexcat.Voice.SessionServer
 
   @files %{notes: "AGENTS.md", memory: "MEMORY.md"}
 
-  @doc "All projects with session count and last activity, newest activity first."
+  @doc """
+  All projects with session count and last activity: pinned first, the most
+  recently pinned on top, then newest activity first.
+  """
   @spec list_projects() :: [Project.t()]
   def list_projects do
     from(p in Project,
       left_join: s in Session,
       on: s.project_id == p.id,
       group_by: p.id,
-      order_by: [desc: coalesce(max(s.updated_at), p.inserted_at), desc: p.id],
+      order_by: [
+        asc: is_nil(p.pinned_at),
+        desc: p.pinned_at,
+        desc: coalesce(max(s.updated_at), p.inserted_at),
+        desc: p.id
+      ],
       select_merge: %{
         session_count: count(s.id),
         last_active_at: type(max(s.updated_at), :naive_datetime_usec)
@@ -32,6 +46,9 @@ defmodule Iexcat.Projects do
   @spec get_project!(integer() | String.t()) :: Project.t()
   def get_project!(id), do: Repo.get!(Project, id)
 
+  @spec get_project(integer() | String.t()) :: Project.t() | nil
+  def get_project(id), do: Repo.get(Project, id)
+
   @doc "Creates the project, its folder, `AGENTS.md` (`# name`) and an empty `MEMORY.md`."
   @spec create_project(String.t()) :: {:ok, Project.t()} | {:error, Ecto.Changeset.t()}
   def create_project(name) when is_binary(name) do
@@ -41,6 +58,7 @@ defmodule Iexcat.Projects do
       File.mkdir_p!(project_dir(project))
       :ok = write_notes(project, "# #{project.name}\n\n")
       :ok = write_memory(project, "")
+      workspace_changed()
       {:ok, project}
     end
   end
@@ -49,8 +67,46 @@ defmodule Iexcat.Projects do
   @spec rename_project(Project.t(), String.t()) ::
           {:ok, Project.t()} | {:error, Ecto.Changeset.t()}
   def rename_project(%Project{} = project, name) do
-    project |> Project.changeset(%{name: name}) |> Repo.update()
+    with {:ok, project} <- project |> Project.changeset(%{name: name}) |> Repo.update() do
+      workspace_changed()
+      {:ok, project}
+    end
   end
+
+  @doc "Pins the project on top of the pinned ones, or unpins it."
+  @spec pin_project(Project.t(), boolean()) :: {:ok, Project.t()}
+  def pin_project(%Project{} = project, pinned?) do
+    pinned_at = if pinned?, do: DateTime.utc_now()
+    Repo.update_all(where(Project, id: ^project.id), set: [pinned_at: pinned_at])
+    workspace_changed()
+    {:ok, %{project | pinned_at: pinned_at}}
+  end
+
+  @doc """
+  Deletes the project, its sessions and their messages (`ON DELETE CASCADE`)
+  and its folder with `AGENTS.md` and `MEMORY.md`. The sessions' live
+  processes are stopped first, so none of them writes afterwards.
+  """
+  @spec delete_project(Project.t()) :: :ok
+  def delete_project(%Project{id: id} = project) do
+    session_ids = Repo.all(from(s in Session, where: s.project_id == ^id, select: s.id))
+    Enum.each(session_ids, &SessionServer.stop/1)
+    Repo.delete_all(where(Project, id: ^id))
+    remove_dir(project)
+    workspace_changed()
+    :ok
+  end
+
+  # The slug comes from slugify/1, so the folder is always inside projects/.
+  defp remove_dir(%Project{slug: slug} = project) do
+    with true <- slug =~ ~r/\A[a-z0-9-]+\z/,
+         {:error, reason, _path} <- File.rm_rf(project_dir(project)) do
+      Logger.warning("Could not remove the folder of deleted project #{slug}: #{reason}")
+    end
+  end
+
+  defp workspace_changed,
+    do: Phoenix.PubSub.broadcast(Iexcat.PubSub, "workspace", {:workspace_changed})
 
   @spec project_dir(Project.t()) :: Path.t()
   def project_dir(%Project{slug: slug}) do

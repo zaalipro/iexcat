@@ -8,6 +8,7 @@ defmodule Iexcat.Sessions.Session do
   schema "sessions" do
     field :title, :string, default: "New session"
     field :summary, :string
+    field :pinned_at, :utc_datetime_usec
     belongs_to :project, Iexcat.Projects.Project
     has_many :messages, Iexcat.Sessions.Message
     timestamps(type: :utc_datetime_usec)

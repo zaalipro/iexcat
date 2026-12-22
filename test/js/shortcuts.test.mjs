@@ -85,3 +85,28 @@ test("releasing during startup, losing focus or switching tabs ends a hold exact
   press("keydown")
   assert.deepEqual(calls, ["ptt", "release", "ptt", "release", "ptt", "release"])
 })
+
+test("the hold key acts in ptt-reply mode", t => {
+  const events = new AbortController()
+  const calls = []
+  globalThis.window = new EventTarget()
+  globalThis.document = new EventTarget()
+  t.after(() => {
+    events.abort()
+    delete globalThis.window
+    delete globalThis.document
+  })
+  const voice = {
+    el: {...target, dataset: {}, querySelector: () => null}, currentSession: "1",
+    begin(mode) { calls.push(`${this.mode}: ${mode}`) },
+    endHold() { calls.push(`${this.mode}: release`) },
+  }
+  bindShortcuts(voice, events.signal)
+  const press = type => window.dispatchEvent(Object.assign(new Event(type), {code: "Space", key: " "}))
+  for (const mode of ["continuous", "ptt", "ptt-reply"]) {
+    voice.mode = mode
+    press("keydown")
+    press("keyup")
+  }
+  assert.deepEqual(calls, ["ptt-reply: ptt", "ptt-reply: release"])
+})

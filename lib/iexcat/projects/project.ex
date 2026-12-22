@@ -8,6 +8,7 @@ defmodule Iexcat.Projects.Project do
   schema "projects" do
     field :name, :string
     field :slug, :string
+    field :pinned_at, :utc_datetime_usec
     field :session_count, :integer, virtual: true, default: 0
     field :last_active_at, :naive_datetime_usec, virtual: true
     has_many :sessions, Iexcat.Sessions.Session

@@ -29,7 +29,7 @@ Provider keys and backups are encrypted in the server's SQLite database. Enter t
 
 ## API keys
 
-In Settings, paste a provider key and choose **Save**. Use **Add** for each backup (up to five per provider). Leaving a key field or autofilling it does not save or validate its contents. Other settings still save automatically.
+In Settings, paste a provider key and choose **Save**. Use **Add** for each further key (up to six per provider). Saved keys are tried from the top: drag a key by its handle, or focus the handle and press the up or down arrow, to change the order. Leaving a key field or autofilling it does not save or validate its contents. Other settings still save automatically.
 
 If a key is rejected, refused, out of credits, rate limited or still needs a model's terms accepted, the next one takes over, and later requests start from the key that worked. When every key is briefly rate limited (Groq's free tier allows a few thousand tokens a minute), iexcat waits up to 20 seconds and tries again instead of failing the turn. Keys are stored encrypted and only shown masked.
 
@@ -45,6 +45,38 @@ If no Groq key can speak because acceptance is pending, voice mode sends the rem
 - Click **Play** or press **Alt+V** (**Option+V** on Mac) to start continuous listening. Click **Stop** or press the same shortcut again to stop. With voice off, hold **Space** for one turn and release to send it. Change or disable either shortcut under **Settings → Voice shortcuts**. Shortcuts work on the conversation screen, not while typing.
 - Open **Audio devices** beside Play to choose a microphone and speaker independently. Allow microphone access to reveal device names. If your browser can’t route playback, choose the output in your system sound settings.
 - Use the two arrows beside the session title to collapse or reopen each desktop sidebar. Both positions are saved on the server.
+- Right-click a project or session in the left sidebar to open its menu. On a phone, press and hold it in the projects sheet instead. From the keyboard, press **Shift+F10** or the **Menu** key. The menu has **Rename**, **Pin** or **Unpin**, and **Delete**; a project's menu also has **New session**. Double-clicking the name in the desktop sidebar also renames it. **Delete** asks for a second click first. Deleting a project also deletes its sessions and its folder, with its `AGENTS.md` and `MEMORY.md`.
+
+## Web search
+
+Ask iexcat to look something up, such as "find me the best-selling car", and keep talking. It says at once, in one short sentence, that it's searching, and reads the answer out later. It searches when you ask it to, or when you ask about something current it can't know. Ask for several things at once and each gets its own search; any number can run at the same time. Tavily goes first, through your own MCP server, and Brave Search takes over when Tavily fails or isn't set up. Your Brain model needs tool calling. To stop iexcat searching, turn off **Let iexcat search the web** under **Settings → Web search**.
+
+**Tavily** runs through an MCP server that offers `tavily_search`, such as a Tavily-hikari proxy. Under **Settings → Web search**, paste its `tavily` entry from `~/.claude.json`, where Claude Code keeps it, and choose **Save**:
+
+```json
+"tavily": {
+  "type": "http",
+  "url": "https://your-hikari-proxy.example/mcp",
+  "headers": { "Authorization": "Bearer <token>" }
+}
+```
+
+The entry must be an `http` server with a Bearer token. Paste it alone, in braces or inside `mcpServers`, or paste the whole file. Only its URL and token are kept: anything pasted with it is dropped, and the box is cleared after each **Save**. Or open **Enter the URL and token instead** and type them. A URL with a query string is refused, since Tavily's own URLs carry the key there: enter the key as the token. Once saved, the server's host is shown with **Change server**, and its tokens work like other keys (see API keys). Settings checks each one by asking the server for its tools.
+
+**Brave Search** keys go in the same section and work like other keys. Checking one costs a search, so a key that works isn't checked again for 6 hours. When every Tavily token is rate limited, a search goes to Brave Search at once instead of waiting.
+
+Answers come one at a time, in the order the searches finished, and each starts with what it was about:
+
+- **In continuous voice**, an answer is read out at a quiet moment: nobody is speaking, no reply is running, and nothing has happened for about 1.5 seconds. It never cuts in on you or on another answer, and your own turn comes first.
+- **After push-to-talk**, waiting answers are read out right after your next push-to-talk reply, while the speaker is still open. Pressing the push-to-talk key during one of them stops it and starts a new turn.
+- **While voice is off**, results wait. A list below the orb shows each search: "Searching: …", "Ready: …" with "turn on voice to hear it", "Failed: …" or "Cut off by a restart: …".
+- **Click** a waiting result to read it now. With voice off, it is shown as text. In continuous voice, the click moves it to the front instead, and it is read after the quiet gap, even if a stop had paused the results. While a question you stopped is still waiting for its answer, that question comes first, and the click shows a note instead: "Your stopped question comes first. Say something, and this result follows."
+- **×** removes a search: a running one is cancelled, and a waiting one is dropped, even while it is being read out.
+- **Stopping an answer** works like stopping any reply: talk over it, tap the orb or click **Stop**. Any stop pauses the remaining results until your next message, spoken or typed, or, in continuous voice, until you click one. An answer counts as heard once your browser has finished playing its first sentence, or once you stop it after its audio has started arriving. One your browser doesn't play in time (in a background tab, say) goes back to the front of the queue, and the results pause in the same way.
+
+Ask about a result at any time, even one still waiting to be read out ("what else did you find?"), and iexcat answers from that search's results. Asking for a search that is still running, or whose results are waiting, starts nothing new; asking again for one that failed or was cut off searches again. If every provider fails, its result says so and names each provider's error. A search still running after 60 seconds is stopped, and its result says it took too long. A search still running when iexcat restarts is reported as cut off: ask again.
+
+The live search tests make one real search each: `:tavily_mcp` needs `TAVILY_MCP_URL` and `TAVILY_HIKARI_TOKEN` (your MCP server's URL and token) and spends one Tavily credit, and `:brave` needs `BRAVE_API_KEY` and makes one billed Brave request. Without them, they are excluded and listed like the other live tests (see Development).
 
 ## Try it on a Mac or laptop
 
@@ -68,6 +100,15 @@ sudo ./install.sh --image ghcr.io/zaalipro/iexcat:feat-iexcat-v1   # on a laptop
 ```
 
 Later runs keep that image until you pass another `--image` (for example `--image ghcr.io/zaalipro/iexcat:latest`).
+
+To go back to an image from before web search, undo the web search migration first, with the current image and the app stopped. The older code can't read the rows that search writes. From the install folder (`/opt/iexcat`, or `./iexcat-data` in local mode):
+
+```sh
+docker compose stop app
+docker compose run --rm app bin/iexcat eval 'Iexcat.Release.rollback(Iexcat.Repo, 20261221061856)'
+```
+
+Then run the installer with the older `--image`. This loses the searches, the notices that brought their answers and the conversations' records of the search tool calls. The rest of the conversations stays.
 
 ## Where things live
 
@@ -94,7 +135,7 @@ node --experimental-default-type=module --test test/js/*.test.mjs
 
 `mix assets.setup` also runs `npm ci` in `assets/` and copies the browser VAD files into `priv/static/vad/`.
 
-Tests call the real providers, with no mocks. `bin/dev` loads keys from `~/.config/iexcat-dev/keys.env` (`GROQ_API_KEY`, `ELEVENLABS_API_KEY`; optional `GROQ_API_KEY_OLD`, `COHERE_API_KEY`, `ANTHROPIC_*`, `RESPONSES_*`). Tests whose key or access is missing are excluded and listed at the start of the run.
+Live tests call the real providers; offline tests use local fake endpoints, never mocks. `bin/dev` loads keys from `~/.config/iexcat-dev/keys.env` (`GROQ_API_KEY`, `ELEVENLABS_API_KEY`; optional `GROQ_API_KEY_OLD`, `COHERE_API_KEY`, `ANTHROPIC_*`, `RESPONSES_*`, `TAVILY_*`, `BRAVE_API_KEY`). Tests whose key or access is missing are excluded and listed at the start of the run.
 
 - `IEXCAT_TEST_BRAIN_MODEL` picks the Groq chat model the tests use (default `openai/gpt-oss-20b`). Groq's free tier allows 100 requests a day per model, so switch models when one runs out.
 - Tests that spend ElevenLabs credits (speech and transcription) only run with `IEXCAT_TEST_ELEVENLABS_CREDITS=1`. Tests that make the assistant speak run when Groq speech works, or with that same opt-in.

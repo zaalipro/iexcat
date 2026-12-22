@@ -24,5 +24,20 @@ defmodule Iexcat.Secrets do
 
   def decrypt(_), do: :error
 
+  @doc """
+  A short, stable tag for `data`: 16 hex characters of an HMAC-SHA256 under a
+  key derived from the encryption key, so even a short key can't be guessed
+  back from its tag.
+  """
+  @spec tag(binary()) :: String.t()
+  def tag(data) when is_binary(data) do
+    tag_key = :crypto.mac(:hmac, :sha256, key(), "iexcat-tag")
+
+    :hmac
+    |> :crypto.mac(:sha256, tag_key, data)
+    |> binary_part(0, 8)
+    |> Base.encode16(case: :lower)
+  end
+
   defp key, do: Application.fetch_env!(:iexcat, :encryption_key)
 end

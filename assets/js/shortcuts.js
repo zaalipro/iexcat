@@ -38,7 +38,8 @@ export function bindShortcuts(voice, signal) {
     if (!action) return
     event.preventDefault()
     if (action === "toggle") voice.toggleVoice()
-    else if (!held && !voice.mode) {
+    else if (!held && (!voice.mode || voice.mode === "ptt-reply")) {
+      // In ptt-reply mode the key starts a new turn over the reply (Voice.rehold).
       held = {code: event.code, modifiers: Object.keys(modifiers).filter(key => event[key])}
       voice.begin("ptt")
     }

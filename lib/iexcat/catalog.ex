@@ -6,14 +6,15 @@ defmodule Iexcat.Catalog do
   turn (`Iexcat.Keys`). Only successful lists are cached. Speech checks store
   eligibility, never audio. ElevenLabs plan info is never cached because it
   shows the characters left. Cohere has no listable transcription models, so
-  only its key check is cached.
+  only its key check is cached. The search checks (a Tavily server's tools,
+  a one-result Brave search) are cached the same way.
 
   The GenServer only owns the table; lookups and fetches run in the caller.
   """
   use GenServer
 
   alias Iexcat.{Brain, Keys, ProviderError, Settings}
-  alias Iexcat.Providers.{Cohere, ElevenLabs, Groq}
+  alias Iexcat.Providers.{Brave, Cohere, ElevenLabs, Groq, Tavily}
 
   @table __MODULE__
   @ttl_ms :timer.hours(6)
@@ -24,6 +25,8 @@ defmodule Iexcat.Catalog do
           | :elevenlabs_voices
           | :brain_models
           | :cohere_check
+          | :tavily_check
+          | :brave_check
           | {:groq_mouth, String.t()}
 
   def start_link(_opts), do: GenServer.start_link(__MODULE__, nil, name: __MODULE__)
@@ -69,6 +72,25 @@ defmodule Iexcat.Catalog do
   @doc "Whether Cohere accepts `key`. Only an accepted key is cached."
   @spec cohere_check(String.t()) :: {:ok, :valid} | {:error, ProviderError.t()}
   def cohere_check(key), do: cached(:cohere_check, key, fn -> Cohere.check_key(key) end)
+
+  @doc """
+  Whether the Tavily server at `url` offers `tavily_search` to `token`.
+  Cached by URL and token; only a success is cached.
+  """
+  @spec tavily_check(String.t(), String.t()) :: {:ok, :ready} | {:error, ProviderError.t()}
+  def tavily_check(url, token),
+    do: cached(:tavily_check, url <> "\n" <> token, fn -> Tavily.check(url, token) end)
+
+  @doc """
+  Whether Brave accepts `key`, by a one-result search: a billed request, so
+  a success is reused for 6 hours. Only a success is cached.
+  """
+  @spec brave_check(String.t()) :: {:ok, :valid} | {:error, ProviderError.t()}
+  def brave_check(key), do: cached(:brave_check, key, fn -> Brave.check_key(key) end)
+
+  @doc "Whether `brave_check/1` would answer `key` from the cache, without a request."
+  @spec brave_cached?(String.t()) :: boolean()
+  def brave_cached?(key), do: match?({:ok, _}, fresh(id(:brave_check, key)))
 
   @doc "Model ids from the Brain endpoint in Settings (the key is optional)."
   @spec brain_models() ::
@@ -150,17 +172,32 @@ defmodule Iexcat.Catalog do
   end
 
   defp cached(kind, material, fetch) do
-    id = {kind, :crypto.hash(:sha256, material)}
-    now = System.monotonic_time(:millisecond)
+    id = id(kind, material)
 
-    case :ets.lookup(@table, id) do
-      [{^id, result, at}] when now - at < @ttl_ms ->
+    case fresh(id) do
+      {:ok, result} ->
         result
 
-      _ ->
+      :error ->
         result = fetch.()
-        if elem(result, 0) == :ok, do: :ets.insert(@table, {id, result, now})
+
+        if elem(result, 0) == :ok,
+          do: :ets.insert(@table, {id, result, System.monotonic_time(:millisecond)})
+
         result
+    end
+  end
+
+  defp id(kind, material), do: {kind, :crypto.hash(:sha256, material)}
+
+  # The result stored under `id`, unless it is 6 hours old.
+  defp fresh(id) do
+    case :ets.lookup(@table, id) do
+      [{^id, result, at}] ->
+        if System.monotonic_time(:millisecond) - at < @ttl_ms, do: {:ok, result}, else: :error
+
+      [] ->
+        :error
     end
   end
 

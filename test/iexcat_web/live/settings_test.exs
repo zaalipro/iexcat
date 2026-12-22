@@ -27,7 +27,7 @@ defmodule IexcatWeb.SettingsTest do
     :ok = Settings.put_secret("brain", "sk_test_original_0001")
     {:ok, view, _} = live(conn, ~p"/settings")
 
-    for provider <- ~w(groq elevenlabs cohere brain) do
+    for provider <- ~w(groq elevenlabs cohere) do
       assert has_element?(
                view,
                "##{provider}-key-form ##{provider}-key-save[type=submit]",
@@ -38,7 +38,7 @@ defmodule IexcatWeb.SettingsTest do
     assert has_element?(view, "#brain-backup-form #brain-backup-add[type=submit]", "Add")
     refute has_element?(view, "#settings-panel form[phx-change=save_key]")
     refute has_element?(view, "input[name=api_key][phx-blur], input[name=api_key][phx-debounce]")
-    assert has_element?(view, "#brain-key-form[phx-auto-recover=ignore]")
+    assert has_element?(view, "#groq-key-form[phx-auto-recover=ignore]")
     assert has_element?(view, "#brain-backup-form[phx-auto-recover=ignore]")
     assert has_element?(view, "#memory-form[phx-change=save]")
   end
@@ -51,14 +51,15 @@ defmodule IexcatWeb.SettingsTest do
     {:ok, view, _} = live(conn, ~p"/settings")
     Phoenix.PubSub.subscribe(Iexcat.PubSub, "settings")
 
-    for _ <- 1..3 do
+    for _ <- 1..3, form_id <- ~w(#groq-key-form #brain-backup-form) do
       view
-      |> form("#brain-key-form", %{api_key: "unintended"})
+      |> form(form_id, %{api_key: "unintended"})
       |> render_submit(%{"_target" => ["api_key"]})
     end
 
-    view |> form("#brain-key-form", %{api_key: "not submitted"}) |> render_submit()
+    view |> form("#groq-key-form", %{api_key: "not submitted"}) |> render_submit()
     view |> form("#brain-backup-form", %{api_key: "not added"}) |> render_submit()
+    assert Settings.keys("groq") == []
     assert Settings.keys("brain") == [original]
     refute_received {:secrets_changed, _, _}
     refute has_element?(view, "#settings-panel .saved")
@@ -74,15 +75,13 @@ defmodule IexcatWeb.SettingsTest do
     assert_push_event(view, "clear-api-key", %{id: "brain-key-input"})
     assert_received {:secrets_changed, "brain", _}
 
-    assert has_element?(
-             view,
-             "#brain-key-input[phx-update=ignore][data-placeholder='sk_••••1111']"
-           )
-
+    %{keys: [%{id: id}]} = Settings.key_list("brain")
+    assert has_element?(view, "#brain-key-#{id} .kb-key", "sk_••••1111")
+    refute has_element?(view, "#brain-key-form")
     assert has_element?(view, "#brain-backup-input[phx-update=ignore]")
 
     for value <- [key, "", "   ", "sk_••••1111"] do
-      submit_key(view, "#brain-key-form", value)
+      submit_key(view, "#brain-backup-form", value)
     end
 
     refute_received {:secrets_changed, _, _}
@@ -90,9 +89,9 @@ defmodule IexcatWeb.SettingsTest do
     submit_key(view, "#brain-backup-form", "sk_backup_fixture_2222")
     assert_push_event(view, "clear-api-key", %{id: "brain-backup-input"})
     assert Settings.keys("brain") == [key, "sk_backup_fixture_2222"]
-    assert has_element?(view, "#groq-key-input")
+    assert has_element?(view, "#groq-key-input[phx-update=ignore]")
     assert has_element?(view, "#elevenlabs-key-input")
-    assert has_element?(view, "#brain-key-input[data-placeholder='sk_••••1111']")
+    assert has_element?(view, "#brain-key-#{id} .kb-key", "sk_••••1111")
   end
 
   test "a login password cannot be saved or checked as a provider key", %{conn: conn} do
@@ -101,9 +100,10 @@ defmodule IexcatWeb.SettingsTest do
     {:ok, view, _} = live(conn, ~p"/settings")
     Phoenix.PubSub.subscribe(Iexcat.PubSub, "settings")
 
-    for kind <- ~w(key backup) do
-      submit_key(view, "#brain-#{kind}-form", "test login password")
-      assert has_element?(view, "#brain-#{kind}-note[role=alert]", "sign-in password")
+    for prefix <- ~w(groq-key brain-backup) do
+      submit_key(view, "##{prefix}-form", "test login password")
+      assert has_element?(view, "##{prefix}-note[role=alert]", "sign-in password")
+      assert Settings.keys("groq") == []
       assert Settings.keys("brain") == ["sk_test_original_0001"]
       refute_received {:secrets_changed, _, _}
     end
@@ -160,7 +160,9 @@ defmodule IexcatWeb.SettingsTest do
   end
 
   @tag :groq
-  test "backup keys show masked with their own check line and can be removed", %{conn: conn} do
+  test "every key shows masked with its own check line in its bar and can be removed", %{
+    conn: conn
+  } do
     :ets.delete(Keys, "groq")
     :ok = Settings.put_secret("groq", "gsk_invalid_main_key")
     key = System.get_env("GROQ_API_KEY")
@@ -168,36 +170,47 @@ defmodule IexcatWeb.SettingsTest do
     {:ok, view, _html} = live(conn, ~p"/settings")
     assert render(view) =~ "If a key is rejected or runs out, the next one is tried."
 
-    html =
-      groq_ui(view, fn ->
-        submit_key(view, "#groq-backup-form", key)
-      end)
+    groq_ui(view, fn ->
+      submit_key(view, "#groq-backup-form", key)
+    end)
 
-    assert has_element?(view, "#groq-key-status", "Groq rejected the key.")
-    assert has_element?(view, "#groq-backup-0 .bk-key", "gsk_••••" <> String.slice(key, -4, 4))
-    assert html =~ ~r/id="groq-backup-0-status"[^>]*>\s*<i><\/i>Works\. \d+ models found\./
-
-    submit_key(view, "#groq-backup-form", "gsk_invalid_backup_test")
-    render_async(view, 30_000)
+    [main, good] = Settings.key_list("groq").keys
+    assert has_element?(view, "#groq-key-#{main.id} .kb-stat.err", "Groq rejected the key.")
 
     assert has_element?(
              view,
-             "#groq-backup-1-status",
+             "#groq-key-#{good.id} .kb-key",
+             "gsk_••••" <> String.slice(key, -4, 4)
+           )
+
+    assert has_element?(
+             view,
+             "#groq-key-#{good.id} #groq-key-#{good.id}-status",
+             ~r/Works\. \d+ models found\./
+           )
+
+    submit_key(view, "#groq-backup-form", "gsk_invalid_backup_test")
+    render_async(view, 30_000)
+    [_, _, bad] = Settings.key_list("groq").keys
+
+    assert has_element?(
+             view,
+             "#groq-key-#{bad.id}-status",
              "Groq rejected the key. Update it in Settings."
            )
 
     submit_key(view, "#groq-backup-form", key)
     assert has_element?(view, "#groq-backup-note", "That key is already saved.")
 
-    # A rotating call settles on the working backup (its list is cached, the
+    # A rotating call settles on the working key (its list is cached, the
     # rejected main key is tried first); the next refresh marks it in use.
     refute has_element?(view, ".in-use")
     assert {:ok, _} = Catalog.groq_models()
 
-    view |> element("#groq-backup-1 button", "Remove") |> render_click()
-    refute has_element?(view, "#groq-backup-1")
-    assert has_element?(view, "#groq-backup-0 .in-use", "In use")
-    assert Settings.masked_backup_keys("groq") == ["gsk_••••" <> String.slice(key, -4, 4)]
+    view |> element("#groq-key-#{bad.id}-remove") |> render_click()
+    refute has_element?(view, "#groq-key-#{bad.id}")
+    assert has_element?(view, "#groq-key-#{good.id} .in-use", "In use")
+    assert Enum.map(Settings.key_list("groq").keys, & &1.id) == [main.id, good.id]
 
     # Booleans only, so a failure never prints the key.
     shown? = String.contains?(render(view), key)
@@ -348,10 +361,11 @@ defmodule IexcatWeb.SettingsTest do
     submit_key(view, "#cohere-key-form", "iexcat-fake-key-0000")
 
     render_async(view, 30_000)
+    %{keys: [%{id: id}]} = Settings.key_list("cohere")
 
     assert has_element?(
              view,
-             "#cohere-key-status.err",
+             "#cohere-key-#{id} #cohere-key-#{id}-status.err",
              "Cohere rejected the key. Update it in Settings."
            )
   end
@@ -363,8 +377,9 @@ defmodule IexcatWeb.SettingsTest do
 
     submit_key(view, "#cohere-key-form", key)
     render_async(view, 30_000)
+    %{keys: [%{id: id}]} = Settings.key_list("cohere")
 
-    assert has_element?(view, "#cohere-key-status", "Works. Used for Ears only.")
+    assert has_element?(view, "#cohere-key-#{id}-status", "Works. Used for Ears only.")
 
     # Booleans only, so a failure never prints the key.
     shown? = String.contains?(render(view), key)
@@ -381,7 +396,16 @@ defmodule IexcatWeb.SettingsTest do
     submit_key(view, "#elevenlabs-key-form", key)
     html = render_async(view, 30_000)
 
-    assert html =~ ~r/Works\. \w[\w ]* plan, [\d,]+ characters left this month\./
+    %{keys: [%{id: id}]} = Settings.key_list("elevenlabs")
+
+    # Short enough for the key's bar, such as "Works. Free plan, balance: 31,822".
+    assert has_element?(
+             view,
+             "#elevenlabs-key-#{id}-status",
+             ~r/Works\. [A-Z]\w*( \w+)* plan, balance: \d{1,3}(,\d{3})*\s*$/
+           )
+
+    refute html =~ "characters left"
     assert html =~ "Jessica"
     assert html =~ "<audio" or html =~ "data-preview"
     assert has_element?(view, "#voice-#{jessica.id} [data-preview='#{jessica.preview_url}']")
@@ -454,17 +478,18 @@ defmodule IexcatWeb.SettingsTest do
     first |> form("#memory-form", %{s: %{memory: %{compact_at: "200000"}}}) |> render_change()
     assert Settings.keys("brain") == [key, backup]
     {:ok, fresh, _} = live(conn, ~p"/settings")
-
-    assert has_element?(fresh, "#brain-key-input[placeholder='sk_••••1234']")
+    [main_bar, backup_bar] = Settings.key_list("brain").keys
 
     for view <- [first, other, fresh] do
       assert has_element?(
                view,
-               "#brain-key-form[method=post] input[name=api_key][data-placeholder='sk_••••1234'][autocomplete=off]"
+               "#brain-backup-form[method=post] input[name=api_key][autocomplete=off]"
              )
 
-      refute has_element?(view, "#brain-key-form input[name=api_key][value]:not([value=''])")
-      assert has_element?(view, "#brain-backup-0 .bk-key", "sk_••••5678")
+      refute has_element?(view, "#brain-key-form")
+      refute has_element?(view, "input[name=api_key][value]:not([value=''])")
+      assert has_element?(view, "#brain-key-#{main_bar.id} .kb-key", "sk_••••1234")
+      assert has_element?(view, "#brain-key-#{backup_bar.id} .kb-key", "sk_••••5678")
       assert has_element?(view, "#memory-form option[value='200000'][selected]")
       refute has_element?(view, "[value='#{key}'],[value='#{backup}']")
       refute has_element?(view, "#talk[data-settings*='private']")

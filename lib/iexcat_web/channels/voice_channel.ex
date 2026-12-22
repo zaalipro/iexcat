@@ -4,7 +4,11 @@ defmodule IexcatWeb.VoiceChannel do
 
   Client pushes: `text` (`%{"text" => message, "audio_response" => boolean}`),
   `start`, `ptt_start`, `pause`, `turn_start`, binary `audio` (16 kHz
-  PCM16LE), `turn_end`, `interrupt` and `played` (`%{"turn", "idx"}`).
+  PCM16LE), `turn_end`, `interrupt` and `played` (`%{"turn", "idx"}`). From
+  the main screen's list of web searches, `read_search` reads one out now
+  and `cancel_search` removes one (`%{"id" => search_id}`, an integer).
+  `text`, `read_search` and `cancel_search` reply `:ok` or
+  `{:error, %{reason: text}}`.
 
   Server pushes: `state`, `caption` (`role`, `text`, `final`),
   `sentence_done` (`turn`, `idx`), `toast`, `error`, `taken_over`, and binary
@@ -27,6 +31,12 @@ defmodule IexcatWeb.VoiceChannel do
     "interrupt" => :interrupt
   }
 
+  # A search id the session may look up: SQLite's integer range. The
+  # database can't take a bigger one, so it would crash the lookup.
+  @max_search_id 9_223_372_036_854_775_807
+
+  defguardp is_search_id(id) when is_integer(id) and id in 1..@max_search_id
+
   @impl true
   def join("voice:" <> id, _payload, socket) do
     if socket.assigns.gen == Auth.generation() do
@@ -47,16 +57,17 @@ defmodule IexcatWeb.VoiceChannel do
   end
 
   @impl true
-  def handle_in("text", %{"text" => text} = params, socket) when is_binary(text) do
-    with {:ok, socket} <- ensure_attached(socket) do
-      case SessionServer.text(socket.assigns.server, text, params["audio_response"] == true) do
-        :ok -> {:reply, :ok, socket}
-        {:error, reason} -> {:reply, {:error, %{reason: reason}}, socket}
-      end
-    else
-      _ -> {:reply, {:error, %{reason: "Could not open this session."}}, socket}
-    end
-  end
+  def handle_in("text", %{"text" => text} = params, socket) when is_binary(text),
+    do: call(socket, &SessionServer.text(&1, text, params["audio_response"] == true))
+
+  def handle_in("read_search", %{"id" => id}, socket) when is_search_id(id),
+    do: call(socket, &SessionServer.read_search(&1, id))
+
+  def handle_in("cancel_search", %{"id" => id}, socket) when is_search_id(id),
+    do: call(socket, &SessionServer.cancel_search(&1, id))
+
+  def handle_in(event, _payload, socket) when event in ["read_search", "cancel_search"],
+    do: {:reply, {:error, %{reason: "Bad request."}}, socket}
 
   def handle_in("audio", {:binary, pcm}, socket), do: forward(socket, {:audio, pcm})
 
@@ -104,6 +115,21 @@ defmodule IexcatWeb.VoiceChannel do
   end
 
   defp ensure_attached(socket), do: {:ok, socket}
+
+  # A request the session process answers with `:ok` or `{:error, text}`,
+  # given its pid. Only the attached channel is served, so attach first.
+  defp call(socket, request) do
+    case ensure_attached(socket) do
+      {:ok, socket} ->
+        case request.(socket.assigns.server) do
+          :ok -> {:reply, :ok, socket}
+          {:error, reason} -> {:reply, {:error, %{reason: reason}}, socket}
+        end
+
+      _error ->
+        {:reply, {:error, %{reason: "Could not open this session."}}, socket}
+    end
+  end
 
   defp forward(socket, event) do
     case ensure_attached(socket) do

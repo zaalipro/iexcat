@@ -1,11 +1,96 @@
 defmodule Iexcat.SessionsTest do
   use Iexcat.DataCase
 
-  alias Iexcat.{Projects, Sessions}
+  alias Iexcat.{Projects, Searches, Sessions}
+  alias Iexcat.Voice.SessionServer
 
   setup do
     {:ok, project} = Projects.create_project("Skincare")
     %{project: project}
+  end
+
+  defp ids(sessions), do: Enum.map(sessions, & &1.id)
+
+  defp create_sessions(project, n) do
+    for _ <- 1..n do
+      {:ok, session} = Sessions.create_session(project.id)
+      session
+    end
+  end
+
+  test "renaming keeps the session's place and tells every rail", %{project: project} do
+    [older, newer] = create_sessions(project, 2)
+    Phoenix.PubSub.subscribe(Iexcat.PubSub, "workspace")
+
+    assert {:ok, %{title: "Hook ideas"}} = Sessions.rename_session(older, "  Hook ideas ")
+    assert_receive {:workspace_changed}
+    assert Sessions.get_session!(older.id).title == "Hook ideas"
+    assert Sessions.get_session!(older.id).updated_at == older.updated_at
+    assert ids(Sessions.list_sessions(project.id)) == [newer.id, older.id]
+
+    assert {:error, %Ecto.Changeset{}} =
+             Sessions.rename_session(older, String.duplicate("x", 201))
+
+    assert Sessions.get_session!(older.id).title == "Hook ideas"
+  end
+
+  test "pinned sessions come first, the latest pin on top; unpinning restores the order",
+       %{project: project} do
+    [a, b, c] = create_sessions(project, 3)
+    assert ids(Sessions.list_sessions(project.id)) == [c.id, b.id, a.id]
+    Phoenix.PubSub.subscribe(Iexcat.PubSub, "workspace")
+
+    assert {:ok, %{pinned_at: %DateTime{}}} = Sessions.pin_session(a, true)
+    assert_receive {:workspace_changed}
+    {:ok, _} = Sessions.pin_session(b, true)
+    assert ids(Sessions.list_sessions(project.id)) == [b.id, a.id, c.id]
+
+    assert {:ok, %{pinned_at: nil}} = Sessions.pin_session(b, false)
+    assert ids(Sessions.list_sessions(project.id)) == [a.id, c.id, b.id]
+    # Pins are not activity: the root still opens the most recently used session.
+    assert Sessions.get_session!(a.id).updated_at == a.updated_at
+    assert Sessions.latest_session().id == c.id
+  end
+
+  test "a project opens on its first session, or a new one when it has none",
+       %{project: project} do
+    assert {:ok, created} = Sessions.first_or_create_session(project.id)
+    assert created.title == "New session"
+    assert {:ok, %{id: id}} = Sessions.first_or_create_session(project.id)
+    assert id == created.id
+
+    [newer] = create_sessions(project, 1)
+    assert {:ok, %{id: id}} = Sessions.first_or_create_session(project.id)
+    assert id == newer.id
+
+    {:ok, _} = Sessions.pin_session(created, true)
+    assert {:ok, %{id: id}} = Sessions.first_or_create_session(project.id)
+    assert id == created.id
+    assert length(Sessions.list_sessions(project.id)) == 2
+  end
+
+  test "deleting a session stops its live process, then deletes it, its messages and searches",
+       %{project: project} do
+    [session, kept] = create_sessions(project, 2)
+    {:ok, _} = Sessions.add_message(session.id, %{role: "user", content: "delete me"})
+    {:ok, kept_message} = Sessions.add_message(kept.id, %{role: "user", content: "keep me"})
+    _ = Searches.start(session.id, "best-selling car")
+    pid = start_supervised!({SessionServer, session.id})
+    ref = Process.monitor(pid)
+    Phoenix.PubSub.subscribe(Iexcat.PubSub, "workspace")
+
+    assert :ok = Sessions.delete_session(session)
+    assert_receive {:DOWN, ^ref, :process, ^pid, :shutdown}
+    assert_receive {:workspace_changed}
+    assert Sessions.get_session(session.id) == nil
+    # The messages and searches go with it (ON DELETE CASCADE, foreign keys are on).
+    assert Repo.aggregate(where(Iexcat.Sessions.Message, session_id: ^session.id), :count) == 0
+    assert Repo.aggregate(Iexcat.Searches.Search, :count) == 0
+    assert ids(Sessions.transcript(kept.id)) == [kept_message.id]
+    # A client of the deleted session can't start it again.
+    assert SessionServer.ensure_started(session.id) == {:error, :not_found}
+    # Deleting it again (another tab was quicker) is fine.
+    assert :ok = Sessions.delete_session(session)
   end
 
   test "first user message titles the session", %{project: project} do
@@ -23,6 +108,38 @@ defmodule Iexcat.SessionsTest do
     {:ok, _} = Sessions.add_message(session.id, %{role: "user", content: "and what about food"})
     assert Sessions.get_session!(session.id).title == "what hooks worked best for skincare"
     assert Sessions.latest_session().id == session.id
+  end
+
+  test "event rows and web answers are saved, and a message can be deleted",
+       %{project: project} do
+    {:ok, session} = Sessions.create_session(project.id)
+
+    {:ok, event} =
+      Sessions.add_message(session.id, %{
+        role: "event",
+        tool_name: "web_search",
+        tool_args: %{"query" => "best-selling car", "search_id" => 7, "failed" => false},
+        content: "The Toyota RAV4."
+      })
+
+    {:ok, answer} =
+      Sessions.add_message(session.id, %{role: "assistant", content: "A RAV4.", web: true})
+
+    assert [
+             %{role: "event", web: false, tool_args: %{"search_id" => 7, "failed" => false}},
+             %{role: "assistant", web: true}
+           ] = Sessions.transcript(session.id)
+
+    # An event row is no user turn: the session keeps its title.
+    assert Sessions.get_session!(session.id).title == "New session"
+
+    assert {:error, changeset} = Sessions.add_message(session.id, %{role: "system"})
+    assert %{role: ["is invalid"]} = errors_on(changeset)
+
+    assert Sessions.delete_message(event) == :ok
+    assert ids(Sessions.transcript(session.id)) == [answer.id]
+    # Deleting it again (it went with a cleanup) is fine.
+    assert Sessions.delete_message(event) == :ok
   end
 
   test "compact marks exactly the summarised messages and stores the summary",

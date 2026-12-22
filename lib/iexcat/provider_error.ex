@@ -1,12 +1,13 @@
 defmodule Iexcat.ProviderError do
   @moduledoc """
-  A failed call to Groq, ElevenLabs, Cohere or a Brain endpoint.
+  A failed call to Groq, ElevenLabs, Cohere, a Brain endpoint, Tavily or
+  Brave Search.
 
   `kind` drives behaviour (retry without tools, compact, show an error) and
   `message/1` gives the one plain line the UI shows.
   """
 
-  @type provider :: :groq | :elevenlabs | :cohere | :brain
+  @type provider :: :groq | :elevenlabs | :cohere | :brain | :tavily | :brave
   @type kind ::
           :auth
           | :forbidden
@@ -32,8 +33,11 @@ defmodule Iexcat.ProviderError do
   @doc "Builds an error from an HTTP status and decoded (map) or raw (binary) body."
   @spec from_response(provider(), non_neg_integer(), term()) :: t()
   def from_response(provider, status, body) do
-    detail = detail(body)
-    %__MODULE__{provider: provider, status: status, detail: detail, kind: kind(status, detail)}
+    # A web page isn't an API's answer: it says nothing worth showing.
+    page? = is_binary(body) and String.starts_with?(String.trim_leading(body), "<")
+    detail = if page?, do: nil, else: detail(body)
+    kind = kind(status, detail, page?)
+    %__MODULE__{provider: provider, status: status, detail: detail, kind: kind}
   end
 
   @doc "Builds a `:network` error from a transport exception or reason."
@@ -88,8 +92,10 @@ defmodule Iexcat.ProviderError do
   defp name(:elevenlabs), do: "ElevenLabs"
   defp name(:cohere), do: "Cohere"
   defp name(:brain), do: "The Brain endpoint"
+  defp name(:tavily), do: "Tavily"
+  defp name(:brave), do: "Brave Search"
 
-  defp kind(status, detail) do
+  defp kind(status, detail, page?) do
     text = String.downcase(detail || "")
 
     cond do
@@ -124,11 +130,17 @@ defmodule Iexcat.ProviderError do
       status == 403 ->
         :forbidden
 
-      status == 404 ->
+      # A redirect that wasn't followed and a method the server doesn't take
+      # mean the wrong address (http for https, a missing path).
+      status in 300..399 or status in [404, 405] ->
         :not_found
 
       status == 429 ->
         :rate_limited
+
+      # So does a web page, unless the status is about the request's size.
+      page? and status in 400..499 and status not in [411, 413] ->
+        :not_found
 
       status in 400..499 ->
         :bad_request

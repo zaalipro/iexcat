@@ -6,6 +6,9 @@ defmodule Iexcat.Providers.Groq do
   `speak/4` requests WAV at normal speed and reads the sample rate from
   the WAV header. Groq checks Orpheus terms separately from model listing
   and transcription access.
+
+  The base URL is the `:groq_base_url` app env, read at call time, so
+  tests can point it at a local endpoint.
   """
 
   alias Iexcat.Audio.Wav
@@ -85,7 +88,9 @@ defmodule Iexcat.Providers.Groq do
     do: {:error, %ProviderError{provider: :groq, kind: :unknown, detail: detail}}
 
   defp request(key, opts) do
-    [base_url: @base, auth: {:bearer, key}, retry: false, receive_timeout: 30_000]
+    base_url = Application.get_env(:iexcat, :groq_base_url, @base)
+
+    [base_url: base_url, auth: {:bearer, key}, retry: false, receive_timeout: 30_000]
     |> Keyword.merge(opts)
     |> Req.request()
     |> case do

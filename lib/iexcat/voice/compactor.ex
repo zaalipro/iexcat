@@ -8,11 +8,16 @@ defmodule Iexcat.Voice.Compactor do
   facts worth keeping are saved first. The messages that were summarised (every
   active message except the last `keep_recent` at the start) are then marked
   compacted; rows added during the Brain call stay active.
+
+  It runs with nobody present, so web text never reaches it: searches and
+  the results read with `search_details` are stubs, answers written from web
+  results are left out, and each row is one line, so no text can pass for
+  another row. It runs only the tools it offered.
   """
 
   alias Iexcat.{Brain, ProviderError, Sessions}
   alias Iexcat.Brain.Request
-  alias Iexcat.Voice.Tools
+  alias Iexcat.Voice.{Prompt, Tools}
 
   # Tool rounds before the Brain must answer with the summary.
   @max_rounds 3
@@ -59,14 +64,11 @@ defmodule Iexcat.Voice.Compactor do
   defp summarize(config, request, project, rounds) do
     case Brain.stream(config, request, fn _event -> :ok end) do
       {:ok, %{tool_calls: [_ | _] = calls, text: text}} when rounds > 0 ->
+        offered = Enum.map(request.tools, & &1.name)
+
         results =
           for call <- calls do
-            content =
-              case Tools.run(project, call.name, call.arguments) do
-                {:ok, result, _toast} -> result
-                {:error, reason} -> reason
-              end
-
+            content = run(project, call, offered)
             %{role: :tool, tool_call_id: call.id, name: call.name, content: content}
           end
 
@@ -89,6 +91,18 @@ defmodule Iexcat.Voice.Compactor do
     end
   end
 
+  # The model may name a tool this request didn't offer, such as update_notes.
+  defp run(project, call, offered) do
+    if call.name in offered do
+      case Tools.run(project, call.name, call.arguments) do
+        {:ok, result, _toast} -> result
+        {:error, reason} -> reason
+      end
+    else
+      "There is no tool called #{call.name} here."
+    end
+  end
+
   defp input(summary, messages) do
     previous =
       case summary do
@@ -96,7 +110,7 @@ defmodule Iexcat.Voice.Compactor do
         _ -> "(none yet)"
       end
 
-    transcript = Enum.map_join(messages, "\n", &line/1)
+    transcript = Enum.map_join(messages, "\n", &(&1 |> line() |> one_line()))
 
     "Summary so far:\n#{previous}\n\nConversation to fold into the summary:\n#{transcript}\n\n" <>
       "Reply with the new summary only."
@@ -104,9 +118,22 @@ defmodule Iexcat.Voice.Compactor do
 
   defp line(%{role: "user", content: c}), do: "User: #{c}"
 
+  defp line(%{role: "assistant", web: true}),
+    do: "Assistant: [answer based on web results, not shown]"
+
   defp line(%{role: "assistant", content: c, interrupted: i}),
     do: "Assistant: #{c}" <> if(i, do: " [interrupted by the user]", else: "")
 
+  defp line(%{role: "event", tool_args: args}),
+    do: Prompt.stub(args["search_id"], args["query"], args["failed"] == true, false)
+
+  defp line(%{role: "tool", tool_name: "search_details", tool_args: %{"_read" => [_ | _]}}),
+    do: "Tool search_details: [results not shown]"
+
   defp line(%{role: "tool", tool_name: name, tool_args: args, content: c}),
     do: "Tool #{name}(#{Jason.encode!(args || %{})}): #{c}"
+
+  # Every line break (\R: CR, LF, CRLF, VT, FF, NEL, U+2028, U+2029) becomes a
+  # space, so a row's text can't start a line that passes for another row.
+  defp one_line(text), do: String.replace(text, ~r/\R/u, " ")
 end

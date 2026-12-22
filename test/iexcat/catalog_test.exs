@@ -2,8 +2,10 @@ defmodule Iexcat.CatalogTest do
   use Iexcat.DataCase
 
   import Iexcat.Live, only: [retrying: 1]
+  import Test.FakeHttp, only: [requests: 1]
 
-  alias Iexcat.{Catalog, ProviderError, Settings}
+  alias Iexcat.{Catalog, Mcp, ProviderError, Settings}
+  alias Test.{FakeBrave, FakeMcp}
 
   # Rate-limit retries below can wait up to a minute per call.
   @moduletag timeout: 300_000
@@ -76,6 +78,57 @@ defmodule Iexcat.CatalogTest do
              Catalog.cohere_check(Settings.get_secret("cohere"))
 
     refute cached?(:cohere_check, "cohere")
+  end
+
+  test "a working Brave key check is reused without a request" do
+    FakeBrave.start(:brave, [])
+    key = "bk-catalog-0001"
+    on_exit(fn -> :ets.delete(Catalog, {:brave_check, :crypto.hash(:sha256, key)}) end)
+
+    refute Catalog.brave_cached?(key)
+    assert {:ok, :valid} = Catalog.brave_check(key)
+    assert [%{query: %{"count" => "1"}}] = requests(:brave)
+    assert Catalog.brave_cached?(key)
+
+    assert {:ok, :valid} = Catalog.brave_check(key)
+    assert requests(:brave) == []
+  end
+
+  test "a rejected Brave key check is not cached" do
+    key = "bk-catalog-0002"
+    FakeBrave.start(:brave, keys: %{key => {422, "SUBSCRIPTION_TOKEN_INVALID"}})
+
+    for _check <- 1..2 do
+      assert {:error, %ProviderError{provider: :brave, kind: :auth}} = Catalog.brave_check(key)
+      refute Catalog.brave_cached?(key)
+    end
+
+    assert [_, _] = requests(:brave)
+  end
+
+  test "a Tavily check is cached by URL and token" do
+    url = FakeMcp.start(:mcp, tokens: ["th-a", "th-b"])
+    other = FakeMcp.start(:other, tokens: ["th-a"])
+    Enum.each([url, other], &Mcp.forget/1)
+
+    ids =
+      for {u, token} <- [{url, "th-a"}, {url, "th-b"}, {other, "th-a"}],
+          do: {:tavily_check, :crypto.hash(:sha256, u <> "\n" <> token)}
+
+    on_exit(fn -> Enum.each(ids, &:ets.delete(Catalog, &1)) end)
+
+    assert {:ok, :ready} = Catalog.tavily_check(url, "th-a")
+    assert {:ok, :ready} = Catalog.tavily_check(url, "th-a")
+    assert [_] = requests(:mcp)
+
+    # Another token on the same server, or the same token on another
+    # server, is checked on its own.
+    assert {:ok, :ready} = Catalog.tavily_check(url, "th-b")
+    assert [_] = requests(:mcp)
+    assert {:ok, :ready} = Catalog.tavily_check(other, "th-a")
+    assert [_] = requests(:other)
+
+    assert Enum.all?(ids, &:ets.member(Catalog, &1))
   end
 
   @tag :elevenlabs

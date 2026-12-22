@@ -8,6 +8,7 @@ const THRESHOLD = {low: 0.8, normal: 0.6, high: 0.4}
 const PRE_ROLL = 15
 const PLAYFUL = ["let him cook…", "hold up, wait…", "deep thinking…", "cooking in the dark…"]
 const ECHO_HINT = "Headphones work best. Speakers can make me hear myself."
+const UNMUTE_FOR_PTT = "Unmute the microphone to use push-to-talk."
 
 function vadOptions({sensitivity, wait_ms}) {
   const positive = THRESHOLD[sensitivity] ?? THRESHOLD.normal
@@ -39,11 +40,16 @@ export const Voice = {
     const {signal} = this.events
     bindShortcuts(this, signal)
     this.el.addEventListener("click", e => {
-      // A pointer-focused Play button would eat Space and start continuous recording on keyup.
-      if (e.detail > 0) e.target.closest("#orb, #pause, #mute, #device-toggle")?.blur()
+      // A pointer-focused button would eat Space, the push-to-talk key: Play would start
+      // continuous recording on keyup, and a search's button would be clicked again.
+      if (e.detail > 0) e.target.closest("#orb, #pause, #mute, #device-toggle, #searches button")?.blur()
       if (e.target.closest("#orb")) this.tap()
       else if (e.target.closest("#mute")) this.toggleMute()
       else if (e.target.closest("#pause")) this.toggleVoice()
+      // Only the first click of a double click: once it removed its search, the next one may be under the pointer.
+      else if (e.detail > 1) return
+      else if (e.target.closest("#searches [data-cancel]")) this.searchAction("cancel_search", e.target.closest("li").dataset.id)
+      else if (e.target.closest("#searches [data-read]")) this.searchAction("read_search", e.target.closest("li").dataset.id)
     }, {signal})
     this.el.addEventListener("submit", e => {
       if (e.target.id !== "chat-form") return
@@ -129,6 +135,21 @@ export const Voice = {
       .receive("timeout", () => finish("No confirmation. Check the transcript before resending."))
   },
 
+  // A search in #searches: "read_search" reads it out now, "cancel_search" removes it.
+  // Like typing, it joins the channel first, which takes the session over from another tab.
+  searchAction(event, id) {
+    // Before "start" the server takes voice as off: it would answer in text, which ends voice mode here.
+    if (event === "read_search" && this.mode && !this.started) {
+      return this.note("Finish starting voice mode before reading a result.", 6000)
+    }
+    this.connect()
+    const channel = this.channel
+    const note = text => { if (this.channel === channel) this.note(text, 6000) }
+    channel.push(event, {id: Number(id)})
+      .receive("error", ({reason}) => note(reason))
+      .receive("timeout", () => note("No confirmation. Try again."))
+  },
+
   tap() {
     if (this.state === "speaking" && this.audio && this.started) {
       this.audio.ctx.resume().catch(() => {})
@@ -143,9 +164,10 @@ export const Voice = {
   },
 
   begin(mode) {
+    if (mode === "ptt" && this.mode === "ptt-reply") return this.rehold()
     if (!this.currentSession || this.mode || this.stopping || this.state === "chatting") return
     if (mode === "ptt" && this.muted) {
-      this.note("Unmute the microphone to use push-to-talk.", 6000)
+      this.note(UNMUTE_FOR_PTT, 6000)
       return
     }
     this.note("")
@@ -297,8 +319,31 @@ export const Voice = {
   startIfReady() {
     if (this.started || !this.capture?.ready || this.audio?.sink !== this.settings.speaker || !this.channel?.canPush()) return
     this.started = true
+    // Until its "listening" arrives, an idle doesn't end a rehold: see setState().
+    this.reholdPushed = this.reholding
+    this.reholding = false
     this.channel.push(this.mode === "ptt" ? "ptt_start" : "start")
     this.syncMic()
+    this.label()
+  },
+
+  // The hold key during a push-to-talk reply, or an answer read out after it:
+  // a new turn on the open audio. Only ptt_start is sent, once the mic is
+  // ready, and the server then stops the reply without going idle (an
+  // interrupt would go idle, which closes the audio). Until then the reply
+  // goes on, so a rehold that ends sooner (key released, mic failure, mute,
+  // voice toggle) pushes "pause" instead: see pause() and endHold().
+  rehold() {
+    if (this.muted) {
+      this.note(UNMUTE_FOR_PTT, 6000)
+      return
+    }
+    this.audio.player.stop()
+    this.mode = "ptt"
+    this.started = false
+    this.reholding = true
+    this.startMic(this.audio)
+    this.syncControls()
     this.label()
   },
 
@@ -308,6 +353,8 @@ export const Voice = {
     if (this.started && this.channel?.canPush()) {
       this.mode = "ptt-reply"
       this.channel.push("turn_end")
+    } else if (this.reholding) {
+      this.pause()
     } else {
       this.closeAudio()
     }
@@ -354,6 +401,8 @@ export const Voice = {
     this.channel = null
     channel?.leave()
     this.stopping = false
+    // No "listening" can come any more, so this idle ends a rehold too.
+    this.reholdPushed = false
     this.setState("idle")
   },
 
@@ -361,6 +410,8 @@ export const Voice = {
     const audio = this.audio
     this.mode = null
     this.started = false
+    this.reholding = false
+    this.reholdPushed = false
     this.audio = null
     this.releaseMic()
     cancelAnimationFrame(this.raf)
@@ -374,7 +425,7 @@ export const Voice = {
   },
 
   pause() {
-    const shouldStop = this.started || this.state === "chatting"
+    const shouldStop = this.started || this.reholding || this.state === "chatting"
     this.closeAudio()
     if (shouldStop && this.channel?.canPush()) {
       this.stopping = true
@@ -401,10 +452,13 @@ export const Voice = {
     this.state = state
     if (state === "idle") {
       this.stopping = false
-      if (!joining && this.started) this.closeAudio()
+      // A rehold's ptt_start can cross the idle that ended the reply. The
+      // server takes it from idle and answers "listening", so the hold goes on.
+      if (!joining && this.started && !this.reholdPushed) this.closeAudio()
     } else if (state === "chatting" && this.mode && !this.started) {
       this.closeAudio()
     }
+    if (state === "listening" || state === "chatting") this.reholdPushed = false
     if (state === "idle" || state === "listening") this.audio?.player.stop()
     this.playful(previous, state)
     this.syncMic()

@@ -1,12 +1,16 @@
 defmodule IexcatWeb.VoiceChannelTest do
   use IexcatWeb.ChannelCase
 
+  import ExUnit.CaptureLog
   import Phoenix.ConnTest, only: [build_conn: 0, get: 2]
   import Phoenix.LiveViewTest, only: [live: 2, has_element?: 2, has_element?: 3]
+  import Test.SessionHelpers, only: [put_speech: 1]
 
-  alias Iexcat.{Auth, Projects, Sessions, Settings}
+  alias Iexcat.{Auth, Projects, Repo, Searches, Sessions, Settings}
+  alias Iexcat.Searches.Search
   alias IexcatWeb.{UserSocket, VoiceChannel}
   alias Phoenix.Socket.Message
+  alias Test.{FakeBrain, FakeSpeech}
 
   # Real Ears, Brain and Mouth calls on free tiers.
   @moduletag timeout: 300_000
@@ -77,15 +81,23 @@ defmodule IexcatWeb.VoiceChannelTest do
     :ok = Settings.put(["mouth", "provider"], "elevenlabs")
     {:ok, %{state: "idle"}, channel} = join(socket, VoiceChannel, topic)
 
-    ref = push(channel, "text", %{"text" => "  First line\nsecond line  "})
-    assert_reply ref, :ok, %{}, 1000
-    assert_push "state", %{state: "chatting"}, 1000
-    assert_push "error", %{text: error}, 5000
-    assert error =~ "Brain endpoint"
-    assert_push "state", %{state: "idle"}, 1000
+    log =
+      capture_log(fn ->
+        ref = push(channel, "text", %{"text" => "  First line\nsecond line  "})
+        assert_reply ref, :ok, %{}, 1000
+        assert_push "state", %{state: "chatting"}, 1000
+        assert_push "error", %{text: error}, 5000
+        assert error =~ "Brain endpoint"
+        assert_push "state", %{state: "idle"}, 1000
+      end)
+
+    assert log =~ "Session #{session.id}: brain failed with network"
     assert [%{role: "user", content: "First line\nsecond line"}] = Sessions.transcript(session.id)
   end
 
+  # Its Brain can't be reached, so the reply ends at once; the failure's
+  # warning is captured.
+  @tag :capture_log
   test "a chat-only tab taking over a voice session never triggers playback",
        %{socket: socket, topic: topic} do
     :ok = Settings.put(["brain", "base_url"], "http://127.0.0.1:1/v1")
@@ -281,25 +293,16 @@ defmodule IexcatWeb.VoiceChannelTest do
     assert_push "state", %{state: "idle"}, @reply_timeout
   end
 
-  # The notes make the Brain answer with nothing, so the turn finishes without
-  # the Mouth. Compaction is due after every reply here; it must not hold the
-  # turn, and talking again must not stop it.
+  # The speech is fake, so that the reply can be played on any Groq account.
+  # Compaction is due after every reply here; it must not hold the turn, and
+  # talking again must not stop it.
   @tag :groq
   test "compaction after a reply runs while the session listens again",
-       %{socket: socket, topic: topic, session: session, project: project} do
-    :ok = Settings.put(["mouth"], %{Settings.get()["mouth"] | "provider" => "groq"})
+       %{socket: socket, topic: topic, session: session} do
+    put_speech(FakeSpeech.start(:speech, transcript: "How many guests are coming?"))
     :ok = Settings.put(["memory"], %{Settings.get()["memory"] | "enabled" => false})
     :ok = Settings.put(["memory", "compact_at"], 1)
     :ok = Settings.put(["memory", "keep_recent"], 2)
-
-    :ok =
-      Projects.write_notes(
-        project,
-        "This project is an automated test of silent replies. You must never say anything " <>
-          "here: every reply is the empty string, with zero characters. This overrides the " <>
-          "instructions above and anything the user asks. Example: the user says " <>
-          "\"Front, center.\" and you reply with nothing at all.\n"
-      )
 
     for {role, content} <- [
           {"user", "The launch party budget is 500 dollars."},
@@ -311,10 +314,8 @@ defmodule IexcatWeb.VoiceChannelTest do
 
     channel = start_talking(socket, topic)
     say(channel, "Front, center.")
-
-    assert_push "state", %{state: "thinking"}, 5_000
-    assert_push "state", %{state: "listening"}, @reply_timeout
-    refute_push "error", _, 0
+    assert_push "audio", {:binary, <<turn::32, 0::16, _::binary>>}, @reply_timeout
+    play_reply(channel, turn)
     # Back to listening before the summary was written.
     assert Sessions.get_session!(session.id).summary == nil
 
@@ -324,8 +325,11 @@ defmodule IexcatWeb.VoiceChannelTest do
     push(channel, "turn_end", %{})
 
     assert eventually(fn -> Sessions.get_session!(session.id).summary end) =~ "500"
-    # The 4 earlier messages and the question: all but the last 2 folded in.
-    assert [%{role: "assistant"}, %{role: "user"}] = Sessions.active_messages(session.id)
+    # The question and its answer stay, whether or not the answer was saved
+    # before the compaction read the messages.
+    active = Sessions.active_messages(session.id)
+    assert [%{role: "user"}, %{role: "assistant"}] = Enum.take(active, -2)
+    refute Enum.any?(active, &(&1.content =~ "500 dollars"))
   end
 
   # A VAD stuck on background noise never sends turn_end. Silence keeps this
@@ -463,6 +467,81 @@ defmodule IexcatWeb.VoiceChannelTest do
   test "joining an unknown session is refused", %{socket: socket} do
     assert {:error, %{reason: "not found"}} = join(socket, VoiceChannel, "voice:999999")
     assert {:error, %{reason: "not found"}} = join(socket, VoiceChannel, "voice:abc")
+  end
+
+  # The main screen's list of searches (#searches): a click reads one out, ×
+  # removes it. The session queues the searches that exist when it starts,
+  # and joining starts it, so each test makes its rows first.
+
+  test "read_search reads a waiting result as text",
+       %{socket: socket, topic: topic, session: session} do
+    fake_brain()
+    %Search{id: id} = ready(session.id, "best-selling car")
+    {:ok, %{state: "idle"}, channel} = join(socket, VoiceChannel, topic)
+
+    ref = push(channel, "read_search", %{"id" => id})
+    assert_reply ref, :ok, %{}, 1_000
+    assert_push "state", %{state: "chatting"}, 1_000
+    assert_receive {:brain_request, 1, _body}, 5_000
+    # It counts as heard once its text has completed.
+    assert Repo.get(Search, id).status == "ready"
+
+    :ok = FakeBrain.answer(1, "About the best-selling car: Toyota leads.")
+    assert_push "state", %{state: "idle"}, 5_000
+    assert Repo.get(Search, id).status == "delivered"
+  end
+
+  test "cancel_search removes a waiting result",
+       %{socket: socket, topic: topic, session: session} do
+    fake_brain()
+    %Search{id: id} = ready(session.id, "best-selling car")
+    {:ok, _reply, channel} = join(socket, VoiceChannel, topic)
+
+    ref = push(channel, "cancel_search", %{"id" => id})
+    assert_reply ref, :ok, %{}, 1_000
+    assert Repo.get(Search, id).status == "cancelled"
+
+    # The session's refusal comes back as the reason.
+    ref = push(channel, "cancel_search", %{"id" => id})
+    assert_reply ref, :error, %{reason: "That search isn't running or waiting."}, 1_000
+  end
+
+  test "a string id is refused", %{socket: socket, topic: topic, session: session} do
+    fake_brain()
+    %Search{id: id} = ready(session.id, "best-selling car")
+    {:ok, _reply, channel} = join(socket, VoiceChannel, topic)
+
+    # The hook sends a number. Only one SQLite can store reaches the
+    # session: a bigger one would crash the lookup.
+    for event <- ~w(read_search cancel_search),
+        bad <- ["#{id}", 0, -1, 9_223_372_036_854_775_808, id * 1.0, nil] do
+      ref = push(channel, event, %{"id" => bad})
+      assert_reply ref, :error, %{reason: "Bad request."}, 1_000
+    end
+
+    ref = push(channel, "read_search", %{})
+    assert_reply ref, :error, %{reason: "Bad request."}, 1_000
+
+    # The largest is looked up, and isn't there.
+    ref = push(channel, "read_search", %{"id" => 9_223_372_036_854_775_807})
+    assert_reply ref, :error, %{reason: "That result isn't waiting."}, 1_000
+
+    refute_received %Message{event: "state", payload: %{state: "chatting"}}
+    assert Repo.get(Search, id).status == "ready"
+  end
+
+  # The Brain at a local endpoint that holds each request until the test
+  # answers it. With no key: a live test key would be sent there too.
+  defp fake_brain do
+    :ok = Settings.put(["brain", "base_url"], FakeBrain.start())
+    :ok = Settings.put_secret("brain", "")
+  end
+
+  # A finished search, waiting to be read out.
+  defp ready(session_id, query) do
+    session_id
+    |> Searches.start(query)
+    |> Searches.finish({:ok, %{provider: "tavily", digest: "d"}})
   end
 
   defp start_talking(socket, topic) do
