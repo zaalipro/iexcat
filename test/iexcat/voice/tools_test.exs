@@ -6,7 +6,7 @@ defmodule Iexcat.Voice.ToolsTest do
 
   # One phrase of each prompt rule.
   @memory_rule "call save_memory in that same reply"
-  @memory_off "Memory saving is turned off"
+  @memory_off "Memory saving is off"
   @search_rule "call web_search"
   @search_off "Web search is off or not set up"
   @delivery "You are now answering a web search"
@@ -66,6 +66,7 @@ defmodule Iexcat.Voice.ToolsTest do
             "MEMORY-MARKER",
             "## Earlier in this conversation\n",
             "SUMMARY-MARKER",
+            "## Answer length\n",
             "## Right now\nNOTE-MARKER"
           ] do
         assert {pos, _} = :binary.match(system, part)
@@ -95,6 +96,7 @@ defmodule Iexcat.Voice.ToolsTest do
              parameters["properties"]["queries"]
 
     assert description =~ "one query for each thing"
+    assert description =~ "Never two queries for the same thing"
 
     assert %{"type" => "string"} = parameters["properties"]["say"]
 
@@ -141,6 +143,27 @@ defmodule Iexcat.Voice.ToolsTest do
 
       for text <- ["save_memory", "update_notes", @memory_off, "web_search", @search_off],
           do: refute(system =~ text)
+    end
+  end
+
+  test "the length rule is in every kind of prompt, short by default", %{project: project} do
+    {:ok, session} = Sessions.create_session(project.id)
+
+    for mode <- [:voice, :text], delivery <- [false, true] do
+      opts = [delivery: delivery]
+      default = Prompt.system(project, session, mode, opts)
+      assert default == Prompt.system(project, session, mode, [length: "short"] ++ opts)
+
+      for {length, rule} <- [
+            {"short", "at most 30 words"},
+            {"medium", "60 to 90 words"},
+            {"long", "180 to 250 words"}
+          ] do
+        system = Prompt.system(project, session, mode, [length: length] ++ opts)
+        assert [_, section] = String.split(system, "## Answer length\n")
+        assert section =~ rule
+        assert section =~ "When they ask for a detailed answer, give a long one"
+      end
     end
   end
 end

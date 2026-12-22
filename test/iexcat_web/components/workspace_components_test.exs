@@ -29,11 +29,12 @@ defmodule IexcatWeb.WorkspaceComponentsTest do
 
     assert WorkspaceComponents.transcript_rows(rows, nil) == [
              {:msg, user},
-             {:note, 2, "Searching the web: best-selling car; the weather"},
-             {:note, 3, "Searching the web: the weather"},
-             {:note, 6, "Search result: best-selling car"},
-             {:note, 7, "Search failed: weather"},
-             {:note, 10, "Saved to memory"},
+             {:note, 2, "hero-magnifying-glass",
+              "Searching the web: best-selling car; the weather"},
+             {:note, 3, "hero-magnifying-glass", "Searching the web: the weather"},
+             {:note, 6, "hero-magnifying-glass", "Search result: best-selling car"},
+             {:note, 7, "hero-magnifying-glass", "Search failed: weather"},
+             {:note, 10, "hero-bookmark", "Saved to memory"},
              {:msg, answer}
            ]
   end

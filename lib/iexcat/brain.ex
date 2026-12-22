@@ -14,12 +14,13 @@ defmodule Iexcat.Brain do
   """
 
   alias Iexcat.Brain.{Anthropic, OpenAIChat, OpenAIResponses, Request, SSE}
-  alias Iexcat.{Keys, ProviderError}
+  alias Iexcat.{Keys, ProviderError, Settings}
 
   @type config :: %{
           required(:format) => String.t(),
           required(:base_url) => String.t(),
           required(:model) => String.t(),
+          optional(:id) => String.t(),
           optional(:api_key) => String.t() | nil,
           optional(:api_keys) => [String.t()]
         }
@@ -44,6 +45,18 @@ defmodule Iexcat.Brain do
     description: "Does nothing. Do not call it.",
     parameters: %{"type" => "object", "properties" => %{}}
   }
+
+  @doc "The config of a Brain provider, as `Settings.brain/2` gives it, with its stored keys."
+  @spec config(map()) :: config()
+  def config(brain) do
+    %{
+      id: brain["id"],
+      format: brain["format"],
+      base_url: brain["base_url"] || "",
+      api_keys: Settings.keys(brain["id"]),
+      model: brain["model"]
+    }
+  end
 
   @doc """
   Streams one reply. With `api_keys` in `config` instead of `api_key`, the
@@ -76,7 +89,7 @@ defmodule Iexcat.Brain do
     end
 
     result =
-      Keys.with_rotation("brain", keys, fn key ->
+      Keys.with_rotation(Map.get(config, :id, "brain"), keys, fn key ->
         case stream(Map.put(config, :api_key, key), request, on_event) do
           {:error, _} = error -> if Process.get(streamed), do: {:streamed, error}, else: error
           ok -> ok
@@ -153,10 +166,15 @@ defmodule Iexcat.Brain do
     end
   end
 
-  @spec test_connection(config()) ::
+  @doc "Sends a short request with `effort` and a tool, then without the tool if that is refused."
+  @spec test_connection(config(), String.t() | nil) ::
           {:ok, %{first_token_ms: integer(), tools: boolean()}} | {:error, ProviderError.t()}
-  def test_connection(config) do
-    request = %Request{messages: [%{role: :user, content: "Say OK."}], tools: [@noop_tool]}
+  def test_connection(config, effort \\ nil) do
+    request = %Request{
+      messages: [%{role: :user, content: "Say OK."}],
+      tools: [@noop_tool],
+      effort: effort
+    }
 
     case timed_stream(config, request) do
       {:ok, ms} ->

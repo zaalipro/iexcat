@@ -6,7 +6,7 @@ defmodule Iexcat.Brain.Request do
   `%{role: :assistant, content, tool_calls: [%{id, name, arguments}]}` or
   `%{role: :tool, tool_call_id, name, content}`. Tools are
   `%{name, description, parameters}` where `parameters` is a JSON schema map.
-  `effort` is `nil` (send nothing) or `"low" | "medium" | "high" | "max"`.
+  `effort` is `nil` (send nothing) or `"low" | "medium" | "high" | "xhigh" | "max"`.
   """
 
   @type tool_call :: %{id: String.t(), name: String.t(), arguments: map()}

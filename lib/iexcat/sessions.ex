@@ -2,13 +2,14 @@ defmodule Iexcat.Sessions do
   @moduledoc """
   Sessions and their messages.
 
-  Creating, renaming, pinning and deleting a session broadcasts
-  `{:workspace_changed}` on `"workspace"`, so every open rail reloads.
+  Creating, renaming, pinning and deleting a session, and its choices,
+  broadcast `{:workspace_changed}` on `"workspace"`, so every open page
+  reloads.
   """
 
   import Ecto.Query
 
-  alias Iexcat.Repo
+  alias Iexcat.{Repo, Settings}
   alias Iexcat.Sessions.{Message, Session}
   alias Iexcat.Voice.SessionServer
 
@@ -90,6 +91,86 @@ defmodule Iexcat.Sessions do
     Repo.update_all(where(Session, id: ^session.id), set: [pinned_at: pinned_at])
     workspace_changed()
     {:ok, %{session | pinned_at: pinned_at}}
+  end
+
+  @doc """
+  Sets one of the conversation's own choices, which `Settings.for_session/1`
+  lays over the settings: `"provider"`, `"model"`, `"effort"`, `"length"` or
+  `"voice"`. `updated_at` stays.
+  """
+  @spec choose(integer(), String.t(), term()) :: :ok | {:error, :invalid}
+  def choose(session_id, field, value) do
+    change_choices(session_id, &choice(&1.choices, Settings.for_session(&1), field, value))
+  end
+
+  @doc "Drops the conversation's choices, so it follows Settings again."
+  @spec clear_choices(integer()) :: :ok
+  def clear_choices(session_id), do: change_choices(session_id, fn _session -> %{} end)
+
+  @doc """
+  Notes that `brain` (`Settings.brain/2`) refused tools in this conversation,
+  so it isn't offered them again. Another provider, model or effort is.
+  """
+  @spec refuse_tools(integer(), map()) :: :ok
+  def refuse_tools(session_id, brain) do
+    refused = Map.take(brain, ~w(id format base_url model effort))
+    change_choices(session_id, &Map.put(&1.choices, "no_tools", refused))
+  end
+
+  # Two tabs may change different choices at once, so the write lock is taken
+  # before reading. `fun` returns the new choices, or nil to refuse.
+  defp change_choices(session_id, fun) do
+    {:ok, result} =
+      Repo.transaction(
+        fn ->
+          if choices = fun.(get_session!(session_id)) do
+            Repo.update_all(where(Session, id: ^session_id), set: [choices: choices])
+            :ok
+          else
+            {:error, :invalid}
+          end
+        end,
+        mode: :immediate
+      )
+
+    if result == :ok, do: workspace_changed()
+    result
+  end
+
+  defp choice(choices, settings, "provider", id) do
+    if id in Settings.brain_ids(settings),
+      do: Map.put(choices, "brain", %{"id" => id})
+  end
+
+  defp choice(choices, settings, "model", model) when is_binary(model) do
+    if String.trim(model) != "",
+      do: put_brain(choices, settings, "model", model)
+  end
+
+  defp choice(choices, settings, "effort", effort) do
+    if List.keymember?(Settings.efforts(), effort, 0),
+      do: put_brain(choices, settings, "effort", if(effort != "", do: effort))
+  end
+
+  defp choice(choices, _settings, "length", length) do
+    if List.keymember?(Settings.lengths(), length, 0),
+      do: Map.put(choices, "answers", %{"length" => length})
+  end
+
+  defp choice(choices, _settings, "voice", %{"voice_id" => id, "voice_name" => name})
+       when is_binary(id) and is_binary(name),
+       do: Map.put(choices, "mouth", %{"voice_id" => id, "voice_name" => name})
+
+  defp choice(choices, _settings, "voice", %{"groq_voice" => voice}) when is_binary(voice),
+    do: Map.put(choices, "mouth", %{"groq_voice" => voice})
+
+  defp choice(_choices, _settings, _field, _value), do: nil
+
+  # Added to the choice of the provider in use. One of a removed provider goes.
+  defp put_brain(choices, settings, key, value) do
+    id = Settings.brain(settings)["id"]
+    brain = if choices["brain"]["id"] == id, do: choices["brain"], else: %{"id" => id}
+    Map.put(choices, "brain", Map.put(brain, key, value))
   end
 
   @doc """

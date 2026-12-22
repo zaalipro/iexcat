@@ -31,6 +31,7 @@ import {VoiceShortcuts} from "./shortcuts"
 import {LiveFile} from "./live_file"
 import {KeyOrder} from "./key_order"
 import {SidebarMenu} from "./sidebar_menu"
+import {VoicePreview} from "./voice_preview"
 
 // Unsubmitted keys belong to their own field, not the LiveView render tree.
 const ApiKey = {
@@ -46,7 +47,7 @@ const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute
 const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
   params: {_csrf_token: csrfToken},
-  hooks: {...colocatedHooks, Orb, Voice, AudioDevices, VoiceShortcuts, ApiKey, LiveFile, KeyOrder, SidebarMenu},
+  hooks: {...colocatedHooks, Orb, Voice, AudioDevices, VoiceShortcuts, ApiKey, LiveFile, KeyOrder, SidebarMenu, VoicePreview},
 })
 
 // Show progress bar on live navigation and form submits

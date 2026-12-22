@@ -2,7 +2,7 @@ defmodule IexcatWeb.WorkspaceComponents do
   @moduledoc """
   Pieces of the app shell: the project rail (laptop), the projects sheet and
   top bar (phone), their context menu and rename field, the
-  Notes/Memory/Transcript pane, the list of web searches under the caption,
+  Notes/Memory/Activity pane, the search bar under the caption,
   the new-project form and the mockup's line icons.
 
   Markup, class names and copy follow the approved mockups in
@@ -13,10 +13,10 @@ defmodule IexcatWeb.WorkspaceComponents do
   alias Iexcat.Searches
   alias Phoenix.LiveView.JS
 
-  @doc "Closes the phone sheets (projects, notes/memory, transcript)."
+  @doc "Closes the phone sheets (projects, notes/memory, activity)."
   def close_sheets(js \\ %JS{}), do: JS.remove_class(js, "proj-open side-open", to: "#app")
 
-  @doc "Opens the phone notes or transcript sheet on `tab`."
+  @doc "Opens the phone notes or activity sheet on `tab`."
   def open_side(tab) do
     JS.push("tab", value: %{tab: tab}) |> JS.add_class("side-open", to: "#app")
   end
@@ -170,7 +170,7 @@ defmodule IexcatWeb.WorkspaceComponents do
         <button
           class="icon-btn"
           id="open-transcript"
-          aria-label="Open transcript"
+          aria-label="Open activity"
           phx-click={open_side("transcript")}
         >
           <.glyph name="transcript" />
@@ -286,23 +286,26 @@ defmodule IexcatWeb.WorkspaceComponents do
     """
   end
 
-  ## Notes / Memory / Transcript pane (a sheet on phones)
+  ## Notes / Memory / Activity pane (a sheet on phones)
 
   attr :tab, :atom, required: true
   attr :notes, :string, required: true
   attr :memory, :string, required: true
   attr :transcript, :list, required: true
+  attr :searches, :list, required: true
+  attr :telling, :any, required: true
   attr :session, :any, required: true
   attr :files_rev, :integer, default: 0
 
   def side_pane(assigns) do
     ~H"""
-    <aside class="side" id="side" data-tab={@tab} aria-label="Notes, memory and transcript">
+    <aside class="side" id="side" data-tab={@tab} aria-label="Notes, memory and activity">
       <div class="sheet-top">
         <%= if @tab == :transcript do %>
           <button class="back" id="close-side" phx-click={close_sheets()}>
             <.glyph name="back" />Back to talking
           </button>
+          <b>Activity</b>
         <% else %>
           <button class="txt-btn" id="close-side" phx-click={close_sheets()}>Close</button>
           <b>Notes</b>
@@ -311,7 +314,7 @@ defmodule IexcatWeb.WorkspaceComponents do
       </div>
       <div class="tabs" role="tablist">
         <button
-          :for={{tab, label} <- [notes: "Notes", memory: "Memory", transcript: "Transcript"]}
+          :for={{tab, label} <- [notes: "Notes", memory: "Memory", transcript: "Activity"]}
           id={"tab-#{tab}"}
           class={"t-#{tab}"}
           role="tab"
@@ -348,23 +351,28 @@ defmodule IexcatWeb.WorkspaceComponents do
         >{Phoenix.HTML.Form.normalize_value("textarea", @memory)}</textarea>
       </div>
       <div class="pane" id="p-transcript" hidden={@tab != :transcript}>
-        <div id="transcript">
-          <h3 class="tr-title">{@session.title}</h3>
-          <p :if={@transcript == []} class="msg quiet">Nothing said yet.</p>
-          <%= for row <- transcript_rows(@transcript, @session.summary) do %>
-            <%= case row do %>
-              <% :summary -> %>
-                <div class="msg summary-marker">
-                  <small>Earlier turns were summarized to save space</small>
-                </div>
-              <% {:note, id, text} -> %>
-                <div class="msg note" id={"msg-#{id}"}>{text}</div>
-              <% {:msg, m} -> %>
-                <div class={["msg", m.role == "user" && "you"]} id={"msg-#{m.id}"}>
-                  <small>{if m.role == "user", do: "You", else: "Assistant"}</small>{m.content}
-                </div>
+        <.searches searches={@searches} telling={@telling} />
+        <div class="log">
+          <div id="transcript">
+            <h3 class="tr-title">{@session.title}</h3>
+            <p :if={@transcript == []} class="msg quiet">Nothing said yet.</p>
+            <%= for row <- transcript_rows(@transcript, @session.summary) do %>
+              <%= case row do %>
+                <% :summary -> %>
+                  <div class="msg summary-marker">
+                    <small>Earlier turns were summarized to save space</small>
+                  </div>
+                <% {:note, id, icon, text} -> %>
+                  <div class="msg note" id={"msg-#{id}"}>
+                    <.icon name={icon} class="size-4" />{text}
+                  </div>
+                <% {:msg, m} -> %>
+                  <div class={["msg", m.role == "user" && "you"]} id={"msg-#{m.id}"}>
+                    <small>{if m.role == "user", do: "You", else: "Assistant"}</small>{m.content}
+                  </div>
+              <% end %>
             <% end %>
-          <% end %>
+          </div>
         </div>
       </div>
     </aside>
@@ -374,9 +382,9 @@ defmodule IexcatWeb.WorkspaceComponents do
   @doc """
   Transcript rows in order: compacted messages, then the summary marker (when
   the session was compacted), then the active ones. Tool results become a
-  short note, and so do web searches: the ones a call started or found
-  running, and each result (an `event` row, whose text isn't shown). Other
-  search rows are left out, and so are empty messages.
+  short note with an icon, and so do web searches: the ones a call started or
+  found running, and each result (an `event` row, whose text isn't shown).
+  Other search rows are left out, and so are empty messages.
   """
   def transcript_rows(messages, summary) do
     {compacted, active} = Enum.split_while(messages, & &1.compacted)
@@ -387,16 +395,16 @@ defmodule IexcatWeb.WorkspaceComponents do
   # Labelled by the row's result (Iexcat.Voice.Tools.run/3): a refused call,
   # or one with bad arguments, saved nothing.
   defp row(%{role: "tool", tool_name: "save_memory", content: "Saved to memory.", id: id}),
-    do: [{:note, id, "Saved to memory"}]
+    do: [{:note, id, "hero-bookmark", "Saved to memory"}]
 
   defp row(%{role: "tool", tool_name: "save_memory", id: id}),
-    do: [{:note, id, "Memory not saved"}]
+    do: [{:note, id, "hero-bookmark", "Memory not saved"}]
 
   defp row(%{role: "tool", tool_name: "update_notes", content: "Notes updated.", id: id}),
-    do: [{:note, id, "Notes updated"}]
+    do: [{:note, id, "hero-pencil", "Notes updated"}]
 
   defp row(%{role: "tool", tool_name: "update_notes", id: id}),
-    do: [{:note, id, "Notes not updated"}]
+    do: [{:note, id, "hero-pencil", "Notes not updated"}]
 
   defp row(%{
          role: "tool",
@@ -404,63 +412,117 @@ defmodule IexcatWeb.WorkspaceComponents do
          tool_args: %{"_searching" => [_ | _] = queries},
          id: id
        }),
-       do: [{:note, id, "Searching the web: #{Enum.join(queries, "; ")}"}]
+       do: [
+         {:note, id, "hero-magnifying-glass", "Searching the web: #{Enum.join(queries, "; ")}"}
+       ]
 
   defp row(%{role: "tool"}), do: []
 
   defp row(%{role: "event", tool_args: args, id: id}) do
     label = if args["failed"] == true, do: "Search failed: ", else: "Search result: "
-    [{:note, id, label <> Searches.clean_query(args["query"])}]
+    [{:note, id, "hero-magnifying-glass", label <> Searches.clean_query(args["query"])}]
   end
 
   defp row(%{content: content} = m) do
     if is_binary(content) and String.trim(content) != "", do: [{:msg, m}], else: []
   end
 
-  ## Web searches, under the caption
+  ## Web searches: the bar under the caption and the list in Activity
 
-  attr :searches, :any, required: true, doc: "the `:searches` stream of `Iexcat.Searches.Search`"
+  @search_words %{
+    "running" => "Searching",
+    "ready" => "Ready",
+    "failed" => "Failed",
+    "lost" => "Failed"
+  }
+
+  attr :searches, :list, required: true, doc: "maps of `:id`, `:query` and `:status`"
+  attr :telling, :any, required: true, doc: "the id of the search being read out, or nil"
   attr :voice_off, :boolean, required: true
 
   @doc """
-  The session's web searches that are running or waiting to be read out
-  (`Iexcat.Searches.visible/1`). A waiting one is read out now when clicked,
-  and × removes any. The `Voice` hook sends both to the session over the
-  voice channel, by the item's `data-id`. A ready one always carries "turn
-  on voice to hear it", which CSS shows only under `voice-off`: the items
-  are a stream, so they aren't sent again when voice starts or stops.
+  The searches that are running or waiting to be read out
+  (`Iexcat.Searches.visible/1`), as one segment each and one line of text. A
+  click opens Activity, which lists them.
   """
-  def searches(assigns) do
+  def search_bar(assigns) do
+    {text, more} = search_line(assigns.searches, assigns.telling, assigns.voice_off)
+    assigns = assign(assigns, text: text, more: more)
+
     ~H"""
-    <ul
-      id="searches"
-      phx-update="stream"
-      class={["searches", @voice_off && "voice-off"]}
-      role="list"
-      aria-label="Web searches"
+    <button
+      type="button"
+      id="search-bar"
+      class="search-bar"
+      phx-click={JS.push("show_activity") |> JS.add_class("side-open", to: "#app")}
+      title="Show searches in Activity"
     >
+      <span class="segs">
+        <span
+          :for={s <- @searches}
+          id={"seg-#{s.id}"}
+          class={["search-seg", "is-#{s.status}", s.id == @telling && "is-telling"]}
+          phx-remove={JS.transition("is-gone", time: 250)}
+        ></span>
+      </span>
+      <span id="search-line" class="search-line">
+        <span>{@text}</span>
+        <span :if={@more}>{" · " <> @more}</span>
+      </span>
+    </button>
+    """
+  end
+
+  # The line's text and what follows it, which a long query doesn't push out.
+  defp search_line(searches, telling, voice_off) do
+    {told, rest} = Enum.split_with(searches, &(&1.id == telling))
+    ready = Enum.count(rest, &(&1.status == "ready"))
+
+    hint =
+      if voice_off and ready > 0,
+        do: "turn on voice to hear #{if ready == 1, do: "it", else: "them"}"
+
+    case {told, rest} do
+      {[one], []} -> {one.query, nil}
+      {[one], _} -> {one.query, search_counts(rest, ~w(Ready Searching Failed))}
+      {[], [one]} -> {"#{@search_words[one.status]}: #{one.query}", hint}
+      {[], _} -> {search_counts(rest, ~w(Searching Ready Failed)), hint}
+    end
+  end
+
+  defp search_counts(searches, words) do
+    counts = Enum.frequencies_by(searches, &@search_words[&1.status])
+    for(w <- words, n = counts[w], do: "#{n} #{String.downcase(w)}") |> Enum.join(", ")
+  end
+
+  # The Voice hook sends Tell me now and × to the session over the voice
+  # channel, by the item's data-id. On a phone, Tell me now goes back to the
+  # conversation, where the answer or a refusal shows. The list stays on the
+  # page while it is empty: adding it would scroll the log below it back down.
+  defp searches(assigns) do
+    ~H"""
+    <ul id="searches" class="searches" role="list" aria-label="Web searches">
       <li
-        :for={{dom_id, s} <- @searches}
-        id={dom_id}
-        class={["search", "is-#{s.status}"]}
+        :for={s <- @searches}
+        id={"search-#{s.id}"}
+        class={["search", s.id == @telling && "is-telling"]}
         data-id={s.id}
       >
-        <%= if s.status == "running" do %>
-          <span class="search-text">{search_label(s)}</span>
-        <% else %>
-          <button type="button" id={"#{dom_id}-read"} class="search-read" data-read>
-            <span class="sr-only">Read now: </span>
-            <span class="search-text">{search_label(s)}</span>
-            <span :if={s.status == "ready"} class="search-hint">turn on voice to hear it</span>
-          </button>
-        <% end %>
+        <span class="search-query" title={s.query}>{s.query}</span>
+        <span class="search-state">
+          {if s.id == @telling, do: "Telling you", else: search_word(s.status)}
+        </span>
         <button
+          :if={s.status != "running" and s.id != @telling}
           type="button"
-          id={"#{dom_id}-remove"}
-          class="search-x"
-          data-cancel
-          aria-label={"Remove: #{s.query}"}
+          class="search-read"
+          data-read
+          phx-click={close_sheets()}
+          aria-label={"Tell me now: #{s.query}"}
         >
+          Tell me now
+        </button>
+        <button type="button" class="search-x" data-cancel aria-label={"Remove: #{s.query}"}>
           <.icon name="hero-x-mark" class="size-4" />
         </button>
       </li>
@@ -468,10 +530,7 @@ defmodule IexcatWeb.WorkspaceComponents do
     """
   end
 
-  defp search_label(%{status: "running", query: query}), do: "Searching: #{query}…"
-  defp search_label(%{status: "ready", query: query}), do: "Ready: #{query}"
-  defp search_label(%{status: "failed", query: query}), do: "Failed: #{query}"
-  defp search_label(%{status: "lost", query: query}), do: "Cut off by a restart: #{query}"
+  defp search_word(status), do: @search_words[status]
 
   ## New project form
 

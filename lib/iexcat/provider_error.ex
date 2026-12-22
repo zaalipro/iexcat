@@ -72,7 +72,7 @@ defmodule Iexcat.ProviderError do
         "The conversation is too long for this model."
 
       :tools_unsupported ->
-        "Your Brain model doesn't support tools, so memory saving is now off."
+        "This model doesn't support tools."
 
       :network ->
         "Couldn't reach #{name}. Check the connection or the address in Settings."

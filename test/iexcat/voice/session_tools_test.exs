@@ -4,7 +4,7 @@ defmodule Iexcat.Voice.SessionToolsTest do
 
   import Test.SessionHelpers
 
-  alias Iexcat.{Projects, Sessions, Settings}
+  alias Iexcat.{Keys, Projects, Sessions, Settings}
   alias Iexcat.Voice.SessionServer
   alias Test.{FakeBrain, FakeMcp}
 
@@ -72,7 +72,7 @@ defmodule Iexcat.Voice.SessionToolsTest do
 
     # A model that refuses tools turns off only what was offered.
     :ok = FakeBrain.answer(1, @unsupported)
-    notice = "Your Brain model doesn't support tools, so I turned off memory saving."
+    notice = "This model doesn't support tools, so memory saving won't work in this conversation."
     assert_receive {:session_event, {:error, ^notice}}, 5_000
     assert_receive {:brain_request, 2, _body}, 5_000
     answer_and_end(pid, 2, "Four.")
@@ -172,20 +172,21 @@ defmodule Iexcat.Voice.SessionToolsTest do
     :ok = FakeBrain.answer(1, @unsupported)
 
     notice =
-      "Your Brain model doesn't support tools, so I turned off memory saving and web search."
+      "This model doesn't support tools, so memory saving and web search won't work in this " <>
+        "conversation."
 
     assert_receive {:session_event, {:error, ^notice}}, 5_000
     assert_receive {:brain_request, 2, retry}, 5_000
     refute Map.has_key?(retry, "tools")
-    assert system(retry) =~ "Memory saving is turned off"
+    assert system(retry) =~ "Memory saving is off"
     assert system(retry) =~ "Web search is off or not set up"
     refute Enum.any?(retry["messages"], &Map.has_key?(&1, "tool_calls"))
     refute Enum.any?(retry["messages"], &(&1["role"] == "tool"))
     assert last_message(retry) == last_message(body)
     answer_and_end(pid, 2, "Four.")
 
-    assert Settings.get()["memory"]["enabled"] == false
-    assert Settings.get()["search"]["enabled"] == false
+    assert Settings.get()["memory"]["enabled"] == true
+    assert Settings.get()["search"]["enabled"] == true
   end
 
   # A Brain that returned tool calls in this reply supports tools, so a later
@@ -251,4 +252,60 @@ defmodule Iexcat.Voice.SessionToolsTest do
 
   defp tool_rows(session),
     do: session.id |> Sessions.transcript() |> Enum.filter(&(&1.role == "tool"))
+
+  describe "with the conversation's own provider" do
+    setup %{session: session} do
+      # Same endpoint, so the test's fake answers for both providers.
+      {:ok, id} = Settings.add_brain()
+      :ok = Settings.put([id, "base_url"], Settings.get()["brain"]["base_url"])
+      :ok = Settings.put([id, "model"], "other-model")
+      :ok = Settings.add_key(id, "sk-other-0001")
+      :ok = Sessions.choose(session.id, "provider", id)
+      %{id: id}
+    end
+
+    test "a turn uses its key, model and effort, and the chosen length",
+         %{session: session, id: id} do
+      :ok = Sessions.choose(session.id, "effort", "xhigh")
+      :ok = Sessions.choose(session.id, "length", "long")
+      pid = start_session(session)
+
+      :ok = SessionServer.text(pid, @question, false)
+      assert_receive {:brain_request, 1, body}, 5_000
+      assert %{"model" => "other-model", "reasoning_effort" => "xhigh"} = body
+      assert system(body) =~ "180 to 250 words"
+      answer_and_end(pid, 1, "Four.")
+      assert Keys.in_use(id, ["sk-other-0001"]) == 0
+
+      # From the next reply on, the defaults again.
+      :ok = Sessions.clear_choices(session.id)
+      :ok = SessionServer.text(pid, @question, false)
+      assert_receive {:brain_request, 2, body}, 5_000
+      assert body["model"] == "test-model"
+      refute Map.has_key?(body, "reasoning_effort")
+      assert system(body) =~ "at most 30 words"
+      answer_and_end(pid, 2, "Four.")
+    end
+
+    test "refused tools are turned off in the conversation, not in Settings",
+         %{session: session} do
+      pid = start_session(session)
+      :ok = SessionServer.text(pid, @question, false)
+      assert_receive {:brain_request, 1, _body}, 5_000
+      :ok = FakeBrain.answer(1, @unsupported)
+
+      notice =
+        "This model doesn't support tools, so memory saving won't work in this conversation."
+
+      assert_receive {:session_event, {:error, ^notice}}, 5_000
+      assert_receive {:brain_request, 2, _body}, 5_000
+      answer_and_end(pid, 2, "Four.")
+      assert Settings.get()["memory"]["enabled"] == true
+
+      :ok = SessionServer.text(pid, @question, false)
+      assert_receive {:brain_request, 3, body}, 5_000
+      assert tool_names(body) == []
+      answer_and_end(pid, 3, "Four.")
+    end
+  end
 end

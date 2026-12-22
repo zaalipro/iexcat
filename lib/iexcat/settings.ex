@@ -20,10 +20,36 @@ defmodule Iexcat.Settings do
   @secret_names ~w(groq elevenlabs cohere brain tavily brave)
   @max_keys 6
 
+  # A Brain provider's id is its secret name too.
+  @doc false
+  defguard secret_name(name)
+           when name in @secret_names or
+                  (is_binary(name) and binary_part(name, 0, 6) == "brain_")
+
+  @efforts [
+    {"", "Model default"},
+    {"low", "Low"},
+    {"medium", "Medium"},
+    {"high", "High"},
+    {"xhigh", "Extra high"},
+    {"max", "Max"}
+  ]
+  @lengths [{"short", "Short"}, {"medium", "Medium"}, {"long", "Long"}]
+
   @defaults %{
     "ears" => %{"provider" => "groq", "model" => "whisper-large-v3-turbo", "language" => nil},
     "turn" => %{"wait_ms" => 800, "sensitivity" => "normal", "interrupt_by_voice" => true},
-    "brain" => %{"format" => "openai_chat", "base_url" => "", "model" => "", "effort" => nil},
+    # The Brain providers' ids, each the key of its own settings, and the default one.
+    "brains" => ["brain"],
+    "brain_id" => "brain",
+    "brain" => %{
+      "name" => "",
+      "format" => "openai_chat",
+      "base_url" => "",
+      "model" => "",
+      "effort" => nil
+    },
+    "answers" => %{"length" => "short"},
     "mouth" => %{
       "provider" => "elevenlabs",
       "model" => "eleven_flash_v2_5",
@@ -56,6 +82,92 @@ defmodule Iexcat.Settings do
   @doc "Defaults deep-merged with stored settings."
   @spec get() :: map()
   def get, do: deep_merge(@defaults, row().data)
+
+  @doc """
+  `get/0` with the session's choices (`Iexcat.Sessions.choose/3`) laid over
+  it. A choice of a removed Brain provider is ignored. Memory and search are
+  off while the Brain is one that refused tools here
+  (`Iexcat.Sessions.refuse_tools/2`).
+  """
+  @spec for_session(Iexcat.Sessions.Session.t()) :: map()
+  def for_session(%{choices: choices}) do
+    settings = get()
+    {no_tools, choices} = Map.pop(choices, "no_tools")
+    {brain, choices} = Map.pop(choices, "brain")
+
+    choices =
+      if brain && brain["id"] in brain_ids(settings),
+        do: Map.merge(choices, %{"brain_id" => brain["id"], brain["id"] => brain}),
+        else: choices
+
+    settings = deep_merge(settings, choices)
+
+    if no_tools && no_tools == Map.take(brain(settings), Map.keys(no_tools)),
+      do: deep_merge(settings, Map.new(~w(memory search), &{&1, %{"enabled" => false}})),
+      else: settings
+  end
+
+  @doc "The thinking efforts, as `{value, label}`. `\"\"` is stored as nil."
+  @spec efforts() :: [{String.t(), String.t()}]
+  def efforts, do: @efforts
+
+  @doc "The answer lengths, as `{value, label}`."
+  @spec lengths() :: [{String.t(), String.t()}]
+  def lengths, do: @lengths
+
+  @doc "The Brain providers' ids, never empty."
+  @spec brain_ids(map()) :: [String.t()]
+  def brain_ids(settings), do: settings["brains"] || @defaults["brains"]
+
+  @doc """
+  The Brain provider `id`, or the default one, with its `"id"` and a
+  `"label"` to show: its name, else its endpoint's host.
+  """
+  @spec brain(map(), String.t() | nil) :: map()
+  def brain(settings, id \\ nil) do
+    ids = brain_ids(settings)
+    id = Enum.find([id, settings["brain_id"]], hd(ids), &(&1 in ids))
+    brain = Map.merge(@defaults["brain"], settings[id] || %{})
+    Map.merge(brain, %{"id" => id, "label" => brain_label(brain)})
+  end
+
+  defp brain_label(%{"name" => name, "base_url" => url}) do
+    Enum.find([name, URI.parse(url || "").host], "New provider", &(&1 not in [nil, ""]))
+  end
+
+  @doc "Adds a Brain provider after the others."
+  @spec add_brain() :: {:ok, String.t()}
+  def add_brain do
+    id = "brain_" <> Base.encode16(:crypto.strong_rand_bytes(4), case: :lower)
+    :ok = change_data(&Map.put(&1, "brains", brain_ids(&1) ++ [id]))
+    {:ok, id}
+  end
+
+  @doc """
+  Removes a Brain provider with its settings and keys, unless it is the last
+  one. If it was the default, the first one left becomes the default.
+  """
+  @spec delete_brain(String.t()) :: :ok | {:error, :last}
+  def delete_brain(id) do
+    write({:settings_changed}, fn row ->
+      ids = brain_ids(row.data)
+
+      cond do
+        # Removed on another device meanwhile.
+        id not in ids ->
+          :ok
+
+        ids == [id] ->
+          {:error, :last}
+
+        true ->
+          data = row.data |> Map.delete(id) |> Map.put("brains", List.delete(ids, id))
+          data = Map.put(data, "brain_id", brain(data)["id"])
+          update!(row, data: data, secrets: Map.drop(row.secrets, [id, backup_name(id)]))
+          :ok
+      end
+    end)
+  end
 
   @doc "Stores `value` at `path` and broadcasts `{:settings_changed}` on \"settings\"."
   @spec put([String.t()], term()) :: :ok
@@ -149,7 +261,7 @@ defmodule Iexcat.Settings do
   end
 
   @spec put_secret(String.t(), String.t()) :: :ok
-  def put_secret(name, value) when name in @secret_names and is_binary(value) do
+  def put_secret(name, value) when secret_name(name) and is_binary(value) do
     write({:secrets_changed, name, self()}, fn row ->
       update!(row, secrets: Map.put(row.secrets, name, Secrets.encrypt(value)))
       :ok
@@ -161,7 +273,7 @@ defmodule Iexcat.Settings do
   `name` and the others under `name_backups`. A key saved twice is listed once.
   """
   @spec keys(String.t()) :: [String.t()]
-  def keys(name) when name in @secret_names do
+  def keys(name) when secret_name(name) do
     secrets = row().secrets
 
     keys =
@@ -179,7 +291,7 @@ defmodule Iexcat.Settings do
   `Iexcat.Secrets.tag/1`s, so they reveal nothing about the keys.
   """
   @spec key_list(String.t()) :: [%{id: String.t(), masked: String.t()}]
-  def key_list(name) when name in @secret_names,
+  def key_list(name) when secret_name(name),
     do: Enum.map(keys(name), &%{id: key_id(&1), masked: mask(&1)})
 
   @doc "The id `key_list/1` gives `key`."
@@ -192,7 +304,7 @@ defmodule Iexcat.Settings do
   next call starts from the new first key.
   """
   @spec reorder_keys(String.t(), [String.t()]) :: :ok
-  def reorder_keys(name, ids) when name in @secret_names and is_list(ids) do
+  def reorder_keys(name, ids) when secret_name(name) and is_list(ids) do
     write({:secrets_changed, name, self()}, fn row ->
       place = fn key -> Enum.find_index(ids, &(&1 == key_id(key))) || length(ids) end
       :ok = put_keys(row, name, Enum.sort_by(keys(name), place))
@@ -205,7 +317,7 @@ defmodule Iexcat.Settings do
   on another device, is left at that: nothing is written.
   """
   @spec delete_key(String.t(), String.t()) :: :ok
-  def delete_key(name, id) when name in @secret_names and is_binary(id) do
+  def delete_key(name, id) when secret_name(name) and is_binary(id) do
     write({:secrets_changed, name, self()}, fn row ->
       keys = keys(name)
 
@@ -226,7 +338,7 @@ defmodule Iexcat.Settings do
   """
   @spec add_key(String.t(), String.t(), first: boolean()) ::
           :ok | {:error, :duplicate | :too_many}
-  def add_key(name, value, opts \\ []) when name in @secret_names and is_binary(value) do
+  def add_key(name, value, opts \\ []) when secret_name(name) and is_binary(value) do
     value = String.trim(value)
     first? = Keyword.get(opts, :first, false)
 

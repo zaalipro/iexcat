@@ -39,11 +39,18 @@ If a key is rejected, refused, out of credits, rate limited or still needs a mod
 
 If no Groq key can speak because acceptance is pending, voice mode sends the remaining reply text to ElevenLabs using your saved voice and credits. On ElevenLabs' free plan, use a premade voice; Settings marks the others. If there's no ElevenLabs key or it can't speak either, the full reply appears as text. Groq stays selected. Idle text chat never uses speech credits.
 
+## Brain providers
+
+Under **Settings → Brain**, **Add provider** adds another endpoint with its own name, API format, keys, model and thinking effort. **Make default** sets the one conversations use. **Refresh list** fetches the endpoint's models again; otherwise a list is kept for 6 hours. **Test connection** sends the chosen thinking effort too, so you see it if a model refuses it.
+
+**Settings → Answers** sets how long replies are: Short, Medium or Long. Asking for a longer or shorter answer still works at any setting.
+
 ## Conversation controls
 
-- Type a message and press **Enter** to send or **Shift+Enter** for a new line. Chat and voice share one transcript. With voice off, only the Brain is needed and replies are silent. With voice on, replies are spoken.
+- Type a message and press **Enter** to send or **Shift+Enter** for a new line. Chat and voice share one conversation. With voice off, only the Brain is needed and replies are silent. With voice on, replies are spoken.
 - Click **Play** or press **Alt+V** (**Option+V** on Mac) to start continuous listening. Click **Stop** or press the same shortcut again to stop. With voice off, hold **Space** for one turn and release to send it. Change or disable either shortcut under **Settings → Voice shortcuts**. Shortcuts work on the conversation screen, not while typing.
-- Open **Audio devices** beside Play to choose a microphone and speaker independently. Allow microphone access to reveal device names. If your browser can’t route playback, choose the output in your system sound settings.
+- Open the **menu** beside Play to choose the provider, model, thinking effort, answer length and, under **Advanced**, the voice. These apply to the open conversation only, from the next reply; **Use defaults** goes back to Settings. New conversations start from Settings.
+- The same menu has the microphone and speaker of this device. Allow microphone access to reveal device names. If your browser can’t route playback, choose the output in your system sound settings.
 - Use the two arrows beside the session title to collapse or reopen each desktop sidebar. Both positions are saved on the server.
 - Right-click a project or session in the left sidebar to open its menu. On a phone, press and hold it in the projects sheet instead. From the keyboard, press **Shift+F10** or the **Menu** key. The menu has **Rename**, **Pin** or **Unpin**, and **Delete**; a project's menu also has **New session**. Double-clicking the name in the desktop sidebar also renames it. **Delete** asks for a second click first. Deleting a project also deletes its sessions and its folder, with its `AGENTS.md` and `MEMORY.md`.
 
@@ -69,8 +76,9 @@ Answers come one at a time, in the order the searches finished, and each starts 
 
 - **In continuous voice**, an answer is read out at a quiet moment: nobody is speaking, no reply is running, and nothing has happened for about 1.5 seconds. It never cuts in on you or on another answer, and your own turn comes first.
 - **After push-to-talk**, waiting answers are read out right after your next push-to-talk reply, while the speaker is still open. Pressing the push-to-talk key during one of them stops it and starts a new turn.
-- **While voice is off**, results wait. A list below the orb shows each search: "Searching: …", "Ready: …" with "turn on voice to hear it", "Failed: …" or "Cut off by a restart: …".
-- **Click** a waiting result to read it now. With voice off, it is shown as text; in continuous voice, it is spoken at once.
+- **While voice is off**, results wait.
+- **A thin bar below the orb** has a part for each search that is running or waiting. A running one fills by time, not by real progress, which search providers don't report. Click the bar to open **Activity** in the right sidebar: the searches on top, the conversation and its tool calls below.
+- **Tell me now** gives you a waiting result at once: as text with voice off, spoken in continuous voice.
 - **×** removes a search: a running one is cancelled, and a waiting one is dropped, even while it is being read out.
 - **Stopping an answer** works like stopping any reply: talk over it, tap the orb or click **Stop**. Any stop pauses the remaining results until your next message, spoken or typed. An answer counts as heard once your browser has finished playing its first sentence, or once you stop it after its audio has started arriving. One that wasn't heard, because it failed or the connection dropped, goes back to the front of the queue, and the results pause in the same way.
 

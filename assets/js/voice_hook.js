@@ -39,10 +39,11 @@ export const Voice = {
     this.events = new AbortController()
     const {signal} = this.events
     bindShortcuts(this, signal)
-    this.el.addEventListener("click", e => {
+    // On the document: the list of searches (#searches) is in the right pane, outside #talk.
+    document.addEventListener("click", e => {
       // A pointer-focused button would eat Space, the push-to-talk key: Play would start
       // continuous recording on keyup, and a search's button would be clicked again.
-      if (e.detail > 0) e.target.closest("#orb, #pause, #mute, #device-toggle, #searches button")?.blur()
+      if (e.detail > 0) e.target.closest("#orb, #pause, #mute, #device-toggle, #search-bar, #searches button")?.blur()
       if (e.target.closest("#orb")) this.tap()
       else if (e.target.closest("#mute")) this.toggleMute()
       else if (e.target.closest("#pause")) this.toggleVoice()
@@ -132,7 +133,7 @@ export const Voice = {
     channel.push("text", {text, audio_response: this.mode === "continuous" && this.started === true})
       .receive("ok", () => finish())
       .receive("error", ({reason}) => finish(reason || "Could not send this message."))
-      .receive("timeout", () => finish("No confirmation. Check the transcript before resending."))
+      .receive("timeout", () => finish("No confirmation. Check Activity before resending."))
   },
 
   // A search in #searches: "read_search" reads it out now, "cancel_search" removes it.
@@ -206,7 +207,7 @@ export const Voice = {
       } catch {
         if (this.audio !== audio || wanted !== this.settings.speaker) return
         this.pause()
-        this.note("Could not use that speaker. Reconnect it or pick another output in Audio devices.", 10000)
+        this.note("Could not use that speaker. Reconnect it or pick another output in the menu.", 10000)
       }
     })
   },
@@ -274,7 +275,7 @@ export const Voice = {
       this.pause()
       this.note(
         ["NotFoundError", "OverconstrainedError"].includes(error.name)
-          ? "Microphone unavailable. Reconnect it or choose another input in Audio devices."
+          ? "Microphone unavailable. Reconnect it or choose another input in the menu."
           : error.name === "NotAllowedError"
             ? "Allow microphone access for this site, then try again."
             : "Could not start the microphone. Check your device and try again.",

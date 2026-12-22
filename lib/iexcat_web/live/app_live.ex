@@ -2,36 +2,55 @@ defmodule IexcatWeb.AppLive do
   @moduledoc """
   The app shell. One LiveView renders both layouts from the same assigns and
   CSS picks one: the workspace at 1024 px and wider (rail | orb | Notes,
-  Memory and Transcript pane) and talk first below that (top bar, bottom
+  Memory and Activity pane) and talk first below that (top bar, bottom
   sheets and the pill).
 
   It follows `"project:<id>"` to refresh notes and memory when the files
   change, and `"session:<id>"` for the orb state, captions and toasts sent by
   the live session process. The session's web searches that are running or
-  waiting are listed under the caption (`#searches`, a stream), read again
-  from the database on every `{:searches_changed, id}` there. The voice
-  client (`phx-hook="Voice"`) is attached in the browser with `data-token`
-  (a `"voice"` `Phoenix.Token`), `data-session-id` and `data-settings` on
-  `#talk`; it also sends the list's clicks and × to the session.
+  waiting are a bar under the caption (`#search-bar`) and a list in Activity
+  (`#searches`), read again from the database on every
+  `{:searches_changed, id}` there; `{:telling, search_id}` says which one is
+  being read out. The voice client (`phx-hook="Voice"`) is attached in the
+  browser with `data-token` (a `"voice"` `Phoenix.Token`), `data-session-id`
+  and `data-settings` on `#talk`; it also sends the list's Tell me now and ×
+  to the session.
 
   `"workspace"` keeps the rail in step with other tabs: projects and sessions
   created, renamed, pinned or deleted anywhere reload it, and when the open
   session is deleted another one opens (see `sync/1`). The rail's context
   menu (`phx-hook="SidebarMenu"`) pushes `edit_name`, `pin_*`, `delete_*`
   and `new_session`.
+
+  The menu beside Play (`#device-panel`) changes the open conversation's own
+  choices (`Sessions.choose/3`); `@talk` is Settings with them laid over. The
+  `AudioDevices` hook opens it and runs its microphone and speaker part.
   """
   use IexcatWeb, :live_view
 
   import IexcatWeb.WorkspaceComponents
 
-  alias Iexcat.{Auth, Projects, Searches, Sessions, Settings}
+  alias Iexcat.{Auth, Catalog, Projects, Searches, Sessions, Settings}
+  alias Iexcat.Providers.Groq
 
   @tabs %{"notes" => :notes, "memory" => :memory, "transcript" => :transcript}
   @orb_states [:idle, :listening, :thinking, :speaking, :chatting]
   @toast_ms 2_600
 
   @impl true
-  def mount(_params, session, socket) do
+  def mount(params, session, socket) do
+    # A tab left open during an update joins with its old scripts, which don't
+    # fit the new page. A redirect loads the page again with the new ones.
+    if static_changed?(socket),
+      do: {:ok, redirect(socket, to: current_path(params, socket.assigns.live_action))},
+      else: mount_page(session, socket)
+  end
+
+  defp current_path(%{"session_id" => id}, _action), do: ~p"/s/#{id}"
+  defp current_path(_params, :settings), do: ~p"/settings"
+  defp current_path(_params, :index), do: ~p"/"
+
+  defp mount_page(session, socket) do
     if connected?(socket) do
       Phoenix.PubSub.subscribe(Iexcat.PubSub, "settings")
       Phoenix.PubSub.subscribe(Iexcat.PubSub, "workspace")
@@ -39,8 +58,6 @@ defmodule IexcatWeb.AppLive do
 
     {:ok,
      socket
-     |> stream_configure(:searches, dom_id: &"search-#{&1.id}")
-     |> stream(:searches, [])
      |> assign(
        device_id: Map.fetch!(session, "device_id"),
        projects: [],
@@ -50,6 +67,8 @@ defmodule IexcatWeb.AppLive do
        notes: "",
        memory: "",
        transcript: [],
+       searches: [],
+       telling: nil,
        pane_tab: :notes,
        orb_state: :idle,
        caption: nil,
@@ -60,6 +79,12 @@ defmodule IexcatWeb.AppLive do
        voice_token: Phoenix.Token.sign(IexcatWeb.Endpoint, "voice", %{gen: Auth.generation()}),
        voice_settings: "{}",
        direction: nil,
+       talk: nil,
+       brain: nil,
+       # The menu's lists, nil until it is first opened, and those that didn't load.
+       models: nil,
+       voices: nil,
+       failed: [],
        adding_project: false,
        project_form: project_form(),
        # {:session | :project, id} while a rail name is a field (rename_form).
@@ -256,6 +281,12 @@ defmodule IexcatWeb.AppLive do
     {:noreply, assign(socket, pane_tab: Map.fetch!(@tabs, tab))}
   end
 
+  # The search bar: Activity, in the right pane, opened when it is closed.
+  def handle_event("show_activity", _params, socket) do
+    unless socket.assigns.settings["panels"]["side"], do: :ok = Settings.toggle_panel("side")
+    {:noreply, assign(socket, pane_tab: :transcript)}
+  end
+
   def handle_event("toggle_panel", %{"panel" => panel}, socket) when panel in ~w(rail side) do
     :ok = Settings.toggle_panel(panel)
     {:noreply, socket}
@@ -277,8 +308,40 @@ defmodule IexcatWeb.AppLive do
     preference_reply(socket, Settings.save_device(socket.assigns.device_id, "echo_hint", true))
   end
 
+  ## The menu
+
+  def handle_event("open_menu", _params, socket), do: {:noreply, load_menu(socket)}
+
+  # The change comes back as {:workspace_changed}, here as in the other tabs.
+  def handle_event(
+        "choose",
+        %{"_target" => [field]} = params,
+        %{assigns: %{session: %{id: id}}} = socket
+      ) do
+    value = params[field]
+    Sessions.choose(id, field, if(field == "voice", do: voice(socket, value), else: value))
+    {:noreply, socket}
+  end
+
+  # Enter in the form submits it, with nothing changed.
+  def handle_event("choose", _params, socket), do: {:noreply, socket}
+
+  def handle_event("clear_choices", _params, %{assigns: %{session: %{id: id}}} = socket) do
+    :ok = Sessions.clear_choices(id)
+    {:noreply, socket}
+  end
+
   defp preference_reply(socket, :ok), do: {:reply, %{ok: true}, socket}
   defp preference_reply(socket, {:error, reason}), do: {:reply, %{error: reason}, socket}
+
+  @impl true
+  def handle_async(list, result, socket) when list in [:models, :voices] do
+    case result do
+      {:ok, {:ok, items}} -> {:noreply, assign(socket, list, items)}
+      {:ok, {:ok, items, _suggested_base}} -> {:noreply, assign(socket, list, items)}
+      _error_or_exit -> {:noreply, update(socket, :failed, &[list | &1])}
+    end
+  end
 
   @impl true
   def handle_info(
@@ -299,6 +362,7 @@ defmodule IexcatWeb.AppLive do
       |> assign(orb_state: state, chat_open: chat_open, chat_progress: "")
       |> refresh_session()
 
+    socket = if state in [:idle, :listening], do: assign(socket, telling: nil), else: socket
     {:noreply, if(state == :idle, do: assign(socket, caption: nil), else: socket)}
   end
 
@@ -315,8 +379,12 @@ defmodule IexcatWeb.AppLive do
 
   # A search of the open session started, finished or left the list.
   def handle_info({:searches_changed, id}, %{assigns: %{session: %{id: id}}} = socket) do
-    {:noreply, stream_searches(socket, id)}
+    {:noreply, assign(socket, searches: searches(id))}
   end
+
+  # The answer to this search started being read out.
+  def handle_info({:telling, search_id}, socket),
+    do: {:noreply, assign(socket, telling: search_id)}
 
   def handle_info({:caption, role, text, _final?}, socket) do
     {:noreply, assign(socket, caption: %{role: role, text: text})}
@@ -341,7 +409,7 @@ defmodule IexcatWeb.AppLive do
       send_update(IexcatWeb.SettingsComponent, id: "settings", refresh_key: name)
     end
 
-    {:noreply, assign(socket, direction: direction(socket.assigns.settings))}
+    {:noreply, assign(socket, direction: direction(socket.assigns.talk))}
   end
 
   # Late messages from a project or session we just switched away from.
@@ -465,6 +533,7 @@ defmodule IexcatWeb.AppLive do
           sessions: Sessions.list_sessions(session.project_id),
           page_title: session.title
         )
+        |> refresh_talk()
     end
   end
 
@@ -514,13 +583,51 @@ defmodule IexcatWeb.AppLive do
     assign(socket,
       settings: settings,
       device: device,
-      direction: direction(settings),
       voice_settings: voice_settings(settings, device)
     )
+    |> refresh_talk()
+  end
+
+  # What the open conversation runs on: Settings with its own choices. When
+  # that changes where the menu's lists come from, they are loaded again.
+  defp refresh_talk(%{assigns: %{session: session, settings: settings, talk: old}} = socket) do
+    talk = if session, do: Settings.for_session(session), else: settings
+    brain = Settings.brain(talk)
+    socket = assign(socket, talk: talk, brain: brain, direction: direction(talk))
+
+    if socket.assigns.models && list_sources(talk) != list_sources(old),
+      do: load_menu(socket),
+      else: socket
+  end
+
+  defp list_sources(talk),
+    do: {Map.take(Settings.brain(talk), ~w(id format base_url)), talk["mouth"]["provider"]}
+
+  # Catalog caches both lists, so opening the menu again is free.
+  defp load_menu(%{assigns: %{talk: talk, brain: brain}} = socket) do
+    socket =
+      socket
+      |> assign(models: [], voices: [], failed: [])
+      |> start_async(:models, fn -> Catalog.brain_models(brain) end)
+
+    if talk["mouth"]["provider"] == "elevenlabs",
+      do: start_async(socket, :voices, &Catalog.elevenlabs_voices/0),
+      else: socket
+  end
+
+  # The voice picked in the menu, as Sessions.choose/3 takes it.
+  defp voice(%{assigns: %{talk: %{"mouth" => %{"provider" => "groq"}}}}, id),
+    do: %{"groq_voice" => id}
+
+  defp voice(%{assigns: %{voices: voices}}, id) do
+    voice = Enum.find(voices || [], &(&1.id == id))
+    voice && %{"voice_id" => id, "voice_name" => voice.name}
   end
 
   # The first setting a turn still needs, as a direction on the talk screen.
-  defp direction(%{"ears" => ears, "brain" => brain, "mouth" => mouth}) do
+  defp direction(%{"ears" => ears, "mouth" => mouth} = settings) do
+    brain = Settings.brain(settings)
+
     cond do
       Settings.keys(ears["provider"]) == [] ->
         "Add #{provider_key(ears["provider"])} key in Settings to start talking."
@@ -569,13 +676,21 @@ defmodule IexcatWeb.AppLive do
       notes: Projects.read_notes(project),
       memory: Projects.read_memory(project),
       transcript: Sessions.transcript(session.id),
+      searches: searches(session.id),
       page_title: session.title
     )
-    |> stream_searches(session.id)
+    |> refresh_talk()
     |> then(fn s ->
       if switched?,
         do:
-          assign(s, orb_state: :idle, caption: nil, toast: nil, chat_open: false, renaming: nil),
+          assign(s,
+            orb_state: :idle,
+            caption: nil,
+            telling: nil,
+            toast: nil,
+            chat_open: false,
+            renaming: nil
+          ),
         else: s
     end)
   end
@@ -590,18 +705,18 @@ defmodule IexcatWeb.AppLive do
       notes: "",
       memory: "",
       transcript: [],
+      searches: [],
+      telling: nil,
       orb_state: :idle,
       caption: nil,
       renaming: nil,
       page_title: nil
     )
-    |> stream(:searches, [], reset: true)
   end
 
-  # The session's searches that are running or waiting to be read out, read
-  # again in full: a search can change status or leave the list.
-  defp stream_searches(socket, session_id),
-    do: stream(socket, :searches, Searches.visible(session_id), reset: true)
+  # The session's searches that are running or waiting to be read out.
+  defp searches(session_id),
+    do: session_id |> Searches.visible() |> Enum.map(&Map.take(&1, [:id, :query, :status]))
 
   # The session title (set from the first thing said), its place in the rail
   # and the transcript change as turns are saved. A session deleted in
@@ -646,6 +761,40 @@ defmodule IexcatWeb.AppLive do
   # rows aren't shown, so they don't take a place among them.
   defp chat_messages(transcript),
     do: transcript |> Enum.filter(&(&1.role in ["assistant", "user"])) |> Enum.take(-20)
+
+  defp provider_options(talk),
+    do: for(id <- Settings.brain_ids(talk), do: {Settings.brain(talk, id)["label"], id})
+
+  defp model_options(models, model) do
+    label = if model in [nil, ""], do: "Choose a model", else: model
+    (models || []) |> Enum.map(&{&1, &1}) |> with_current({label, model})
+  end
+
+  defp voice_options(%{"provider" => "groq"} = mouth, _voices) do
+    mouth["groq_model"]
+    |> Groq.voices()
+    |> Enum.map(&{String.capitalize(&1), &1})
+    |> with_current(voice_in_use(mouth))
+  end
+
+  defp voice_options(mouth, voices),
+    do: (voices || []) |> Enum.map(&{&1.name, &1.id}) |> with_current(voice_in_use(mouth))
+
+  defp voice_in_use(%{"provider" => "groq", "groq_voice" => voice}),
+    do: {String.capitalize(voice), voice}
+
+  defp voice_in_use(%{"voice_id" => id, "voice_name" => name}),
+    do: {name || id || "Choose a voice", id}
+
+  # The one in use stays in the list, loaded or not.
+  defp with_current(options, {_label, value} = current),
+    do: if(List.keymember?(options, value, 1), do: options, else: [current | options])
+
+  # The voice in use, once its list is loaded, for its sample.
+  defp sample(%{"provider" => "elevenlabs", "voice_id" => id}, voices),
+    do: Enum.find_value(voices || [], &(&1.id == id && &1.preview_url))
+
+  defp sample(_mouth, _voices), do: nil
 
   defp action_label(:idle), do: "Start voice mode"
   defp action_label(:chatting), do: "Stop reply"

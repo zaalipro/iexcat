@@ -51,7 +51,7 @@
   --ease: cubic-bezier(.2, .8, .2, 1);
 }
 
-html { background: var(--ink) }
+html { background: var(--ink); scrollbar-color: var(--line-hi) transparent }
 body { background: var(--ink); color: var(--text); font: 400 15px/1.55 var(--font); -webkit-font-smoothing: antialiased }
 button, input, textarea, select { font: inherit; color: inherit }
 button { cursor: pointer }
@@ -196,12 +196,32 @@ button { cursor: pointer }
 .round:hover, .round[aria-expanded=true] { border-color: var(--muted) }
 #mute[aria-pressed=true]::after { content: ""; position: absolute; width: 25px; height: 2px; transform: rotate(45deg); background: var(--ink); box-shadow: 0 -2px var(--text) }
 .c-bot { position: relative }
-#device-panel { position: absolute; bottom: calc(100% + 12px); left: 50%; transform: translateX(-50%); width: min(344px, calc(100% - 28px)); max-height: calc(100dvh - 190px); overflow: auto; padding: 18px 18px 10px; border-radius: 20px; border: 1px solid var(--line-hi); background: var(--surface); box-shadow: 0 12px 44px #0006; z-index: 3; color-scheme: dark }
-#device-panel .label, #device-status { font-size: 13px; color: var(--muted) }
+#device-panel { position: absolute; bottom: calc(100% + 12px); left: 50%; transform: translateX(-50%); width: min(344px, calc(100% - 28px)); max-height: calc(100dvh - 190px); overflow: auto; padding: 10px 18px; border-radius: 20px; border: 1px solid var(--line-hi); background: var(--surface); box-shadow: 0 12px 44px #0006; z-index: 3; color-scheme: dark }
+#device-panel hr { margin: 8px 0; border: 0; border-top: 1px solid var(--line) }
+#device-panel .fieldset { min-width: 0; margin: 0 }
+#device-panel .fieldset > label, .menu-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 42px; font-size: 14px }
+#device-panel .label { flex: none; margin: 0; color: var(--muted) }
 #device-panel .txt-btn { font-size: 14px; padding: 4px 0 8px; text-align: left; color: var(--text) }
+#device-status { font-size: 13px; color: var(--muted) }
 #device-status:not(:empty) { margin: 2px 0 6px }
-.device-select { display: block; width: 100%; text-overflow: ellipsis; margin-top: 4px; padding: 9px; cursor: pointer; border: 1px solid var(--line-hi); border-radius: 10px; font-size: 16px; background: var(--raise) }
-.device-select:disabled { opacity: .6; cursor: default }
+.menu-select { appearance: none; -webkit-appearance: none; min-width: 0; max-width: 190px; padding: 6px 20px 6px 0; border: 0; border-radius: 6px; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%238E8983' stroke-width='1.8' stroke-linecap='round'%3E%3Cpath d='M4 6l4 4 4-4'/%3E%3C/svg%3E") no-repeat right center / 14px; text-align: right; text-align-last: right; text-overflow: ellipsis; field-sizing: content; cursor: pointer }
+.menu-select:disabled { opacity: .6; cursor: default }
+.menu-seg { display: flex; padding: 2px; border: 1px solid var(--line); border-radius: 10px; font-size: 13px }
+.menu-seg label { position: relative; padding: 4px 10px; border-radius: 7px; color: var(--muted) }
+.menu-seg label:has(:checked) { background: var(--line); color: var(--text) }
+.menu-seg label:has(:focus-visible) { outline: 2px solid var(--ember); outline-offset: 1px }
+.menu-seg input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer }
+.menu-note { display: flex; justify-content: space-between; min-height: 24px; font-size: 13px; color: var(--muted) }
+#device-panel .menu-note .txt-btn { padding: 0; font-size: 13px }
+#menu-advanced { display: flex; align-items: center; justify-content: space-between; width: 100%; min-height: 42px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted); font-size: 14px }
+#menu-advanced:hover { color: var(--text) }
+#menu-advanced span { transition: transform .25s var(--ease) }
+#menu-advanced[aria-expanded=true] span { transform: rotate(180deg) }
+#menu-voice .menu-row { gap: 10px }
+#menu-voice .fieldset { flex: 1 }
+#menu-voice .play { flex: none; width: 28px; height: 28px }
+/* iOS Safari zooms into any field under 16px when it is focused */
+@media (max-width: 1023.98px) { .menu-select { font-size: 16px } }
 
 /* Typed turns share the session transcript, without requiring the side pane. */
 .chat-form { display: flex; align-items: flex-end; gap: 8px; width: min(560px, calc(100% - 44px)); margin: 0 auto calc(24px + env(safe-area-inset-bottom)); padding: 8px; border: 1px solid var(--line-hi); background: var(--surface); border-radius: 24px; transition: border-color .2s }
@@ -214,7 +234,7 @@ button { cursor: pointer }
 #chat-send:hover { transform: translateY(-1px) }
 .chat-form:has(:placeholder-shown) #chat-send, #chat-send:disabled { background: var(--line); color: var(--muted) }
 .center:has(.chat-form) .c-bot { padding-bottom: 18px }
-.center:has(.chat-form) .c-mid canvas { max-height: max(70px, calc(100% - 132px)); height: auto; object-fit: contain; width: min(380px, 72%, 42dvh) }
+.center:has(.chat-form) .c-mid canvas { max-height: max(70px, calc(100% - 146px)); height: auto; object-fit: contain; width: min(380px, 72%, 42dvh) }
 .center:has(.chat-form) .chat-open canvas { width: min(110px, 16dvh); flex: none }
 .chat-open .state { font-size: 13px; flex: none }
 #chat-thread { width: min(560px, calc(100% - 24px)); margin: 14px 0; overflow: auto; display: flex; flex-direction: column-reverse; flex: 1; scrollbar-width: thin }
@@ -222,51 +242,24 @@ button { cursor: pointer }
 .chat-message .chat-text { white-space: pre-wrap }
 .chat-message.you { background: var(--raise); padding: 8px 14px; margin-left: auto; width: fit-content; max-width: 90%; border-radius: 18px 18px 4px 18px }
 
-/* Web searches under the caption (WorkspaceComponents.searches/1), oldest
-   first: a running one's dot pulses, a waiting one (ready, failed or lost)
-   is read out when clicked, and × removes any. Every change re-inserts the
-   items, so they have no entry animation. The list alone gives way when the
-   centre runs out of height (down to one row, then it scrolls), so the orb
-   keeps its size as searches come and go. One row is a whole item: 38 px on a
-   touch screen, and below 1024 px 50 px for a ready one with its hint line,
-   which the orb leaves room for on short phones. */
-.searches { display: flex; flex-direction: column; align-items: center; gap: 6px; flex: 0 1 auto; min-height: 32px; max-width: min(440px, 100%); max-height: 108px; margin-top: 6px; overflow-y: auto; scrollbar-width: thin; scrollbar-gutter: stable both-edges; font-size: 13px; line-height: 18px }
-#searches:not(:has(li)) { display: none }
-.search { display: flex; flex: none; align-items: center; max-width: 100%; min-height: 30px; padding: 2px 2px 2px 11px; border: 1px solid var(--line); border-radius: 15px; background: var(--surface); color: var(--muted); transition: border-color .2s, background-color .2s }
-.search::before { content: ""; flex: none; width: 6px; height: 6px; margin-right: 8px; border-radius: 50%; background: var(--ok) }
-.search.is-running::before { background: var(--ember); animation: search-pulse 1.4s ease-in-out infinite }
-.search.is-failed::before, .search.is-lost::before { background: none; box-shadow: inset 0 0 0 1.5px var(--ember) }
-@keyframes search-pulse { 50% { opacity: .3; transform: scale(.6) } }
-.search-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; min-width: 0; overflow: hidden; overflow-wrap: anywhere; text-align: left }
-.search-read { min-width: 0; padding: 4px 0; border: 0; background: none; color: var(--text); text-align: left; transition: color .15s }
-.search.is-failed .search-read, .search.is-lost .search-read { color: var(--muted) }
-.search:has(.search-read:hover) { border-color: var(--line-hi); background: var(--raise) }
-.search .search-read:hover { color: var(--text) }
-.search-read:focus-visible { outline-offset: 1px; border-radius: 6px }
-/* While voice is off, a ready item says how to hear it, outside the clamped
-   query so a long one can't cut it off: on its own muted line, or on a
-   laptop after the query, which then keeps to one line so the hint stays
-   in view when a short screen squeezes the list to one row. A short phone's
-   query keeps to one line too, so the item with its hint fits the 50 px. */
-.search-hint { display: none; color: var(--muted) }
-.voice-off .search-hint { display: block }
-@media (min-width: 1024px) {
-  .voice-off .is-ready .search-read { display: flex; align-items: baseline; gap: 4px }
-  .voice-off .is-ready .search-text { display: block; white-space: nowrap; text-overflow: ellipsis }
-  .search-hint { flex: none; white-space: nowrap }
-  .search-hint::before { content: "· " }
-}
-@media (max-width: 1023.98px) and (max-height: 700px) {
-  .voice-off .is-ready .search-text { display: block; white-space: nowrap; text-overflow: ellipsis }
-}
-.search-x { display: grid; place-items: center; flex: none; width: 26px; height: 26px; margin-left: 4px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--muted); transition: color .15s, background-color .15s }
-.search-x:hover { color: var(--text); background: var(--line) }
-.search-x:focus-visible { outline-offset: 0 }
-@media (pointer: coarse) {
-  .searches { min-height: 38px }
-  .search { min-height: 36px }
-  .search-x { width: 32px; height: 32px }
-}
+/* The search bar under the caption: a segment per search and one line. A
+   running segment fills by time, slowing down towards 90 %, since a search
+   reports no progress; the rest fills when its result is there. */
+.search-bar { flex: none; display: flex; flex-direction: column; align-items: center; gap: 6px; width: min(440px, 100%); margin-top: 2px; padding: 8px 0; border: 0; border-radius: 10px; background: none; color: var(--muted); font-size: 13px; line-height: 18px; transition: color .15s }
+.search-bar:hover { color: var(--text) }
+.segs { display: flex; gap: 4px; width: min(280px, 100%) }
+.search-seg { flex: 1 1 0; min-width: 0; height: 3px; border-radius: 2px; overflow: hidden; background: var(--line); transition: flex-grow .25s var(--ease), margin .25s var(--ease) }
+.search-seg.is-gone { flex-grow: 0; margin-right: -4px }
+.search-seg::before { content: ""; display: block; height: 100%; border-radius: inherit; background: var(--muted); transform-origin: left; transition: transform .35s var(--ease), background-color .35s }
+.search-seg.is-running::before { transform: scaleX(.9); transition: transform 5s cubic-bezier(.1, .6, .3, 1) }
+@starting-style { .search-seg.is-running::before { transform: scaleX(0) } }
+.search-seg.is-ready::before { background: var(--text) }
+.search-seg.is-failed::before, .search-seg.is-lost::before { background: var(--faint) }
+.search-seg.is-telling::before { background: var(--ember); animation: seg-pulse 1.4s ease-in-out infinite }
+@keyframes seg-pulse { 50% { opacity: .45 } }
+.search-line { display: flex; justify-content: center; gap: 4px; max-width: 100%; white-space: nowrap }
+.search-line span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis }
+.search-line span + span { flex: none }
 
 /* empty state and the new-project form */
 .empty { display: flex; flex-direction: column; align-items: center; text-align: center; width: min(360px, 100%); margin-top: 4px }
@@ -291,10 +284,32 @@ button { cursor: pointer }
 .path { font-size: 12px; color: var(--faint); margin-bottom: 10px }
 .pane textarea { flex: 1; width: 100%; min-height: 440px; background: transparent; border: 0; resize: none; color: #CFCAC4; line-height: 1.6; font-size: 14px }
 .pane textarea:focus { outline: none }
+/* Activity: the searches stay on top; the conversation scrolls below them and,
+   being reversed, opens at the newest message. */
+#p-transcript { padding: 0; overflow: hidden }
+.searches:not(:has(li)) { display: none }
+.searches { flex: none; max-height: 40%; overflow: auto; padding: 8px 14px 8px 20px; border-bottom: 1px solid var(--line); font-size: 13px }
+.search { display: flex; align-items: center; gap: 10px; min-height: 32px }
+.search-query { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.search-state { flex: none; color: var(--muted) }
+.search.is-telling .search-state { color: var(--ember) }
+.search-read { flex: none; padding: 4px 0; border: 0; background: none; text-decoration: underline; text-decoration-color: var(--line-hi); text-underline-offset: 3px; transition: text-decoration-color .15s }
+.search-read:hover { text-decoration-color: currentColor }
+.search-x { display: grid; place-items: center; flex: none; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--muted); transition: color .15s, background-color .15s }
+.search-x:hover { color: var(--text); background: var(--line) }
+.search-read:focus-visible, .search-x:focus-visible { outline-offset: 0 }
+@media (pointer: coarse) {
+  .search { min-height: 40px }
+  .search-read { padding: 10px 0 }
+  .search-x { width: 36px; height: 36px }
+}
+.log { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column-reverse; padding: 2px 20px 24px }
+#transcript { margin-bottom: auto }
 .msg { margin-top: 14px; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere }
 .msg small { display: block; color: var(--faint); font-size: 12px }
 .msg.you { color: var(--muted) }
-.msg.note { color: var(--ember); font-size: 13px }
+.msg.note { display: flex; gap: 8px; color: var(--muted); font-size: 13px }
+.msg.note > span { flex: none; margin-top: 2px }
 .msg.quiet, .summary-marker { color: var(--faint) }
 
 /* ---------- settings (the "Settings" mockup; a full-height panel here) ---------- */
@@ -402,7 +417,7 @@ button { cursor: pointer }
 .shortcut-row .txt-btn { display: grid; place-items: center; height: 40px }
 #shortcut-reset { font-size: 13px }
 #shortcut-status[data-error] { color: #ff956d }
-.settings-panel .btns { display: flex; gap: 10px; flex-wrap: wrap }
+.settings-panel .btns { display: flex; align-items: center; gap: 10px; flex-wrap: wrap }
 .settings-panel .link-btn { background: none; border: 0; padding: 0; color: var(--text); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; font-size: 13px }
 .settings-panel .range { display: grid; grid-template-columns: 1fr 64px; gap: 12px; align-items: center }
 .settings-panel .range output { color: var(--muted); font-size: 13px; text-align: right }
@@ -429,11 +444,11 @@ button { cursor: pointer }
 .settings-panel .v b { font-weight: 500; font-size: 14px; display: block }
 .settings-panel .v small { color: var(--muted); font-size: 12px }
 .settings-panel .v.empty b { color: var(--text) }
-.settings-panel .play { width: 32px; height: 32px; border-radius: 50%; border: 1px solid var(--line-hi); background: var(--surface); display: grid; place-items: center; cursor: pointer }
-.settings-panel .play svg { width: 12px; height: 12px }
-.settings-panel .play .i-pause, .settings-panel .play.on .i-play { display: none }
-.settings-panel .play.on .i-pause { display: inline }
-.settings-panel .play.on { background: var(--ember); border-color: var(--ember); color: #fff }
+.play { width: 32px; height: 32px; border-radius: 50%; border: 1px solid var(--line-hi); background: var(--surface); display: grid; place-items: center; cursor: pointer }
+.play svg { width: 12px; height: 12px }
+.play .i-pause, .play.on .i-play { display: none }
+.play.on .i-pause { display: inline }
+.play.on { background: var(--ember); border-color: var(--ember); color: #fff }
 .settings-panel .tick { color: var(--ember); font-size: 13px; visibility: hidden }
 .settings-panel .v.sel-v .tick, .settings-panel .v.lib .v-main:hover .tick, .settings-panel .v.lib .v-main:focus-visible .tick { visibility: visible }
 @media (hover: none) { .settings-panel .v.lib .tick { visibility: visible } }
@@ -442,6 +457,20 @@ button { cursor: pointer }
 .settings-panel summary:hover { color: var(--text) }
 .settings-panel .preview-tag, .settings-panel .in-use { font-size: 12px; color: var(--ember); border: 1px solid rgba(236, 78, 20, .4); border-radius: 999px; padding: 1px 8px; margin-left: 6px }
 @media (max-width: 560px) { .settings-panel .two { grid-template-columns: 1fr } }
+.settings-panel .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px }
+.settings-panel .chip { display: inline-flex; align-items: center; gap: 7px; max-width: 100%; padding: 5px 12px; border: 1px solid var(--line); border-radius: 999px; background: none; color: var(--muted); font-size: 13px; cursor: pointer; transition: color .15s, border-color .15s }
+.settings-panel .chip:hover { color: var(--text); border-color: var(--line-hi) }
+.settings-panel .chip[aria-pressed=true] { color: var(--text); border-color: var(--muted) }
+.settings-panel .chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.settings-panel .chip small { flex: none; color: var(--ember); font-size: 11.5px }
+.settings-panel .chip.add { border-style: dashed }
+.settings-panel .f > .lb.with-link { display: flex; justify-content: space-between; align-items: baseline; gap: 12px }
+.settings-panel :is(.with-link, .btns) .link-btn { color: var(--muted) }
+.settings-panel :is(.with-link, .btns) .link-btn:hover:enabled { color: var(--text) }
+.settings-panel .link-btn:disabled { cursor: default; text-decoration: none }
+/* Beside the panel: dims the page and takes its clicks. */
+.settings-backdrop { position: fixed; inset: 0; z-index: 19; background: rgba(0, 0, 0, .35); cursor: default; animation: fade-in .25s var(--ease) }
+@keyframes fade-in { from { opacity: 0 } }
 
 /* flash and reconnect notices */
 .flash { position: fixed; top: 16px; right: 16px; z-index: 50; display: flex; align-items: flex-start; gap: 10px; max-width: min(380px, calc(100vw - 32px)); background: var(--raise); border: 1px solid var(--line-hi); border-radius: 14px; padding: 10px 12px; font-size: 14px; box-shadow: 0 16px 40px rgba(0, 0, 0, .55); cursor: pointer }
@@ -474,8 +503,6 @@ button { cursor: pointer }
   .c-mid canvas { width: 84%; max-width: min(440px, 52dvh) }
   .state { font-size: 15px; margin-top: 2px }
   .caption { max-width: 30ch; min-height: 64px; margin-top: 10px; line-height: 1.5; transition: opacity .3s }
-  .searches { max-width: 30ch }
-  .voice-off.searches:has(.is-ready) { min-height: 50px }
   .c-bot { gap: 22px; padding: 0 0 calc(36px + env(safe-area-inset-bottom)) }
   .round { width: 60px; height: 60px }
   .round svg { width: 22px; height: 22px }
@@ -501,7 +528,7 @@ button { cursor: pointer }
   .sheet-foot { display: flex; gap: 10px; padding: 12px 22px calc(28px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line) }
   .sheet-foot button { flex: 1; padding: 12px; border-radius: 14px; border: 1px solid var(--line); background: var(--raise); cursor: pointer; font-size: 14px }
 
-  /* the notes, memory and transcript pane becomes a full-screen sheet */
+  /* the notes, memory and activity pane becomes a full-screen sheet */
   .side { position: fixed; inset: 0; z-index: 5; background: var(--ink); border-left: 0; transform: translateY(103%); visibility: hidden; transition: transform .45s var(--ease), visibility 0s .45s }
   .app.side-open .side { transform: none; visibility: visible; transition: transform .45s var(--ease) }
   .sheet-top { display: flex; justify-content: space-between; align-items: center; padding: calc(28px + env(safe-area-inset-top)) 22px 6px }
@@ -513,6 +540,8 @@ button { cursor: pointer }
   .side .tabs { padding: 4px 16px 0 }
   .side .t-transcript, .side[data-tab="transcript"] .tabs { display: none }
   .side .pane { padding: 16px 24px 120px }
+  .searches { padding: 8px 18px 8px 24px }
+  .log { padding: 16px 24px 120px }
   .side .pane textarea { min-height: 0 }
   /* iOS Safari zooms into any field under 16px when it is focused */
   .side .pane textarea, .field, .rail-form .field, .settings-panel .inp, .settings-panel .sel, .settings-panel .v-search input { font-size: 16px }
@@ -526,11 +555,11 @@ button { cursor: pointer }
   .settings-top { padding-top: calc(20px + env(safe-area-inset-top)) }
 }
 
-/* A short phone's orb also leaves room for the state, the caption, one search
-   (50 px) and the voice note, or the column would run up into the top bar.
+/* A short phone's orb also leaves room for the state, the caption, the search
+   bar and the voice note, or the column would run up into the top bar.
    Shorter than this, the rules below size the orb. */
 @media (max-width: 1023.98px) and (min-height: 551px) {
-  .center:has(.chat-form) .c-mid canvas { max-height: max(70px, calc(100% - 178px)) }
+  .center:has(.chat-form) .c-mid canvas { max-height: max(70px, calc(100% - 168px)) }
 }
 
 @media (max-height: 550px) {
@@ -544,12 +573,11 @@ button { cursor: pointer }
   #device-panel { max-height: calc(100dvh - 180px) }
   .center:has(.chat-form) .c-mid:not(.chat-open) canvas { width: min(30dvh, max(42px, calc(100dvh - 310px))); max-height: none }
   .caption { min-height: 0; max-height: 3em; overflow: auto; margin-top: 2px }
-  .searches { max-height: 3em; margin-top: 2px }
-  .search-text { -webkit-line-clamp: 1; line-clamp: 1 }
+  .search-bar { padding: 4px 0 }
   .voice-note { min-height: 0; max-height: 3em; overflow: auto }
 }
 
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important }
-  .search.is-running::before { animation: none }
+  .search-seg.is-telling::before { animation: none }
 }

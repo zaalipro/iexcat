@@ -36,7 +36,7 @@ defmodule Iexcat.Voice.SessionServerTest do
     :ok = SessionServer.text(pid, "Please save 12345.", false)
     assert_receive {:brain_request, 2, %{"messages" => [system | _]} = body}, 5_000
     refute Map.has_key?(body, "tools")
-    assert system["content"] =~ "Memory saving is turned off"
+    assert system["content"] =~ "Memory saving is off"
     refute system["content"] =~ "save_memory"
   end
 

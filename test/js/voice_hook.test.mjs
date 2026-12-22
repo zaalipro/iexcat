@@ -56,3 +56,32 @@ test("a result is asked for with voice off, and once voice runs", () => {
     assert.deepEqual(pushes, [["read_search", {id: 3}]])
   }
 })
+
+test("the list of searches works in the right pane, outside the hook's element", t => {
+  globalThis.window = new EventTarget()
+  globalThis.document = new EventTarget()
+  const {hook, pushes} = voice({el: {dataset: {}, addEventListener() {}}})
+  t.after(() => {
+    hook.events.abort()
+    delete globalThis.window
+    delete globalThis.document
+  })
+  hook.mounted()
+  let blurred = 0
+  const click = (action, detail) => {
+    const button = {blur() { blurred++ }}
+    const target = {closest: selector =>
+      selector === "li" ? {dataset: {id: "3"}} :
+        selector.includes("#searches button") ? button :
+          selector === `#searches [data-${action}]` ? button : null}
+    const event = Object.assign(new Event("click"), {detail})
+    Object.defineProperty(event, "target", {value: target})
+    document.dispatchEvent(event)
+  }
+  click("read", 1)
+  click("cancel", 1)
+  click("cancel", 2)
+  assert.deepEqual(pushes, [["read_search", {id: 3}], ["cancel_search", {id: 3}]])
+  // A focused button would take Space, the push-to-talk key.
+  assert.equal(blurred, 3)
+})

@@ -58,8 +58,8 @@ defmodule Iexcat.Voice.Tools do
           "type" => "array",
           "items" => %{"type" => "string"},
           "description" =>
-            "What to search the web for: one query for each thing the user asked about. " <>
-              "Any number run at the same time."
+            "Exactly one query for each thing the user asked about, so usually just one. " <>
+              "Never two queries for the same thing. Several run at the same time."
         },
         "say" => %{
           "type" => "string",

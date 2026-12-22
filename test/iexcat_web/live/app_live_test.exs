@@ -25,6 +25,28 @@ defmodule IexcatWeb.AppLiveTest do
     refute has_element?(view, "#rail .proj")
   end
 
+  test "a tab left open during an update loads the page again", %{conn: conn} do
+    {_project, session} = project_with_session("Update")
+    latest = %{"assets/js/app.js" => "assets/js/app-new.js"}
+    Phoenix.Config.put(IexcatWeb.Endpoint, :cache_static_manifest_latest, latest)
+
+    on_exit(fn ->
+      Phoenix.Config.put(IexcatWeb.Endpoint, :cache_static_manifest_latest, nil)
+    end)
+
+    open = fn path, script ->
+      conn
+      |> put_connect_params(%{"_track_static" => ["http://localhost/assets/js/#{script}?vsn=d"]})
+      |> live(path)
+    end
+
+    for path <- [~p"/s/#{session.id}", ~p"/settings"] do
+      assert {:error, {:redirect, %{to: ^path}}} = open.(path, "app-old.js")
+    end
+
+    assert {:ok, _view, _html} = open.(~p"/s/#{session.id}", "app-new.js")
+  end
+
   test "creating a project opens its first session", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/")
 

@@ -5,7 +5,7 @@ defmodule Iexcat.CatalogTest do
   import Test.FakeHttp, only: [requests: 1]
 
   alias Iexcat.{Catalog, ProviderError, Settings}
-  alias Test.{FakeBrave, FakeMcp}
+  alias Test.{FakeBrave, FakeHttp, FakeMcp}
 
   # Rate-limit retries below can wait up to a minute per call.
   @moduletag timeout: 300_000
@@ -149,7 +149,24 @@ defmodule Iexcat.CatalogTest do
     :ok = Settings.put(["brain", "base_url"], "https://api.groq.com/openai/v1")
     :ok = Settings.put_secret("brain", System.get_env("GROQ_API_KEY"))
 
-    assert {:ok, ids} = retrying(fn -> Catalog.brain_models() end)
+    assert {:ok, ids} = retrying(fn -> Catalog.brain_models(Settings.brain(Settings.get())) end)
     assert "openai/gpt-oss-120b" in ids
+  end
+
+  test "brain models come from the given provider, with its own keys" do
+    url =
+      FakeHttp.start(:models, fn req ->
+        id = "model-for-" <> (req.headers["authorization"] || "nobody")
+        {200, [{"content-type", "application/json"}], Jason.encode!(%{data: [%{id: id}]})}
+      end)
+
+    {:ok, id} = Settings.add_brain()
+    :ok = Settings.put([id, "base_url"], url)
+    assert {:ok, ["model-for-nobody"]} = Catalog.brain_models(Settings.brain(Settings.get(), id))
+
+    :ok = Settings.add_key(id, "sk-catalog")
+    brain = Settings.brain(Settings.get(), id)
+    assert {:ok, ["model-for-Bearer sk-catalog"]} = Catalog.brain_models(brain)
+    assert {:ok, ["model-for-Bearer sk-other"]} = Catalog.brain_models(brain, "sk-other")
   end
 end

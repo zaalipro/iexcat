@@ -32,10 +32,11 @@ export function conversationOutput(ctx) {
   return {destination: ctx.destination, route: async () => {}, close() {}}
 }
 
+// The microphone and speaker part of the menu; also opens and closes the menu.
 export const AudioDevices = {
   mounted() {
-    const panel = this.el.querySelector("#device-panel")
-    const toggle = this.el.querySelector("#device-toggle")
+    const panel = document.getElementById("device-panel")
+    const toggle = document.getElementById("device-toggle")
     const mic = this.el.querySelector("#microphone-device")
     const out = this.el.querySelector("#speaker-device")
     const allowMic = this.el.querySelector("#allow-devices")
@@ -94,7 +95,7 @@ export const AudioDevices = {
         const unavailable = [missingMic && "microphone", missingOut && "speaker"].filter(Boolean)
         status.textContent = !canRoute ? OUTPUT_HINT
           : unavailable.length ? `Saved ${unavailable.join(" and ")} unavailable. Reconnect or choose another device.`
-          : "Saved on the server for this device."
+          : ""
       } catch {
         if (request === revision) status.textContent = "Could not list audio devices. Check this site's permissions."
       }
@@ -106,6 +107,7 @@ export const AudioDevices = {
       if (!panel.hidden) return close()
       panel.hidden = false
       toggle.setAttribute("aria-expanded", "true")
+      this.pushEvent("open_menu", {}, () => {})
       if (!enabled) status.textContent = "Audio devices are unavailable here. Open the app over HTTPS or localhost."
       refresh()
     }
@@ -131,10 +133,10 @@ export const AudioDevices = {
       }
     }
     const outside = event => {
-      if (!panel.hidden && !this.el.contains(event.target)) close()
+      if (!panel.hidden && !panel.contains(event.target) && !toggle.contains(event.target)) close()
     }
     const escape = event => {
-      if (event.key === "Escape" && !panel.hidden) close(this.el.contains(document.activeElement))
+      if (event.key === "Escape" && !panel.hidden) close(panel.contains(document.activeElement))
     }
     const deviceChange = () => { authorizedOutput = null; refresh() }
     document.addEventListener("click", outside)

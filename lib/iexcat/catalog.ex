@@ -88,21 +88,19 @@ defmodule Iexcat.Catalog do
   @spec brave_check(String.t()) :: {:ok, :valid} | {:error, ProviderError.t()}
   def brave_check(key), do: cached(:brave_check, key, fn -> Brave.check_key(key) end)
 
-  @doc "Model ids from the Brain endpoint in Settings (the key is optional)."
-  @spec brain_models() ::
+  @doc "Model ids from the endpoint of a Brain provider, a `Settings.brain/2` map (the key is optional)."
+  @spec brain_models(map()) ::
           {:ok, [String.t()]}
           | {:ok, [String.t()], [suggested_base: String.t()]}
           | {:error, ProviderError.t()}
-  def brain_models do
-    case Settings.keys("brain") do
-      [] -> brain_models(nil)
-      keys -> Keys.with_rotation("brain", keys, &brain_models/1)
+  def brain_models(brain) do
+    case Settings.keys(brain["id"]) do
+      [] -> brain_models(brain, nil)
+      keys -> Keys.with_rotation(brain["id"], keys, &brain_models(brain, &1))
     end
   end
 
-  def brain_models(key) do
-    brain = Settings.get()["brain"]
-
+  def brain_models(brain, key) do
     config = %{
       format: brain["format"],
       base_url: brain["base_url"],

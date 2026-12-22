@@ -145,7 +145,7 @@ defmodule Iexcat.Keys do
   defp provider("groq"), do: :groq
   defp provider("elevenlabs"), do: :elevenlabs
   defp provider("cohere"), do: :cohere
-  defp provider("brain"), do: :brain
+  defp provider("brain" <> _), do: :brain
   defp provider("tavily"), do: :tavily
   defp provider("brave"), do: :brave
 end

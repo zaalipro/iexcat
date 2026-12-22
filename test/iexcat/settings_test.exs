@@ -278,4 +278,141 @@ defmodule Iexcat.SettingsTest do
     assert Settings.get()["mouth"]["speed"] == 1.1
     assert Settings.get()["mouth"]["model"] == "eleven_flash_v2_5"
   end
+
+  describe "Brain providers" do
+    setup do
+      :ok = Settings.put(["brain", "base_url"], "https://one.example/v1")
+      :ok = Settings.put(["brain", "model"], "model-1")
+      :ok = Settings.add_key("brain", "sk-one-0001")
+      {:ok, id} = Settings.add_brain()
+      %{id: id}
+    end
+
+    test "the stored one is the first and the default; adding one doesn't switch", %{id: id} do
+      settings = Settings.get()
+      assert id =~ ~r/\Abrain_[0-9a-f]{8}\z/
+      assert Settings.brain_ids(settings) == ["brain", id]
+
+      assert %{"id" => "brain", "label" => "one.example", "model" => "model-1"} =
+               Settings.brain(settings)
+
+      assert %{"id" => ^id, "label" => "New provider", "format" => "openai_chat", "model" => ""} =
+               Settings.brain(settings, id)
+    end
+
+    test "each has its own settings and keys", %{id: id} do
+      :ok = Settings.put([id, "name"], "Work")
+      :ok = Settings.put([id, "model"], "model-2")
+      :ok = Settings.add_key(id, "sk-two-0002")
+      :ok = Settings.add_key(id, "sk-two-0003")
+      :ok = Settings.put(["brain_id"], id)
+
+      assert %{"id" => ^id, "label" => "Work", "model" => "model-2"} =
+               Settings.brain(Settings.get())
+
+      assert Settings.brain(Settings.get(), "brain")["model"] == "model-1"
+      assert Settings.keys(id) == ["sk-two-0002", "sk-two-0003"]
+      assert Settings.keys("brain") == ["sk-one-0001"]
+
+      assert {:error, %{provider: :brain}} = Keys.with_rotation(id, [], fn _key -> :ok end)
+    end
+
+    test "removing one takes its settings and keys; the last one stays", %{id: id} do
+      :ok = Settings.put([id, "model"], "model-2")
+      :ok = Settings.add_key(id, "sk-two-0002")
+      :ok = Settings.add_key("brain", "sk-one-0004")
+
+      # The default one: the first one left takes its place.
+      assert Settings.delete_brain("brain") == :ok
+      settings = Settings.get()
+      assert Settings.brain_ids(settings) == [id]
+      assert settings["brain_id"] == id
+      assert Settings.brain(settings)["model"] == "model-2"
+      assert Settings.keys("brain") == []
+      assert Map.keys(Settings.row().secrets) |> Enum.sort() == [id, id <> "_backups"]
+      refute Map.has_key?(Settings.row().data, "brain")
+
+      assert Settings.delete_brain(id) == {:error, :last}
+      assert Settings.keys(id) == ["sk-two-0002"]
+    end
+
+    test "removing another one keeps the default, and only a provider can be removed",
+         %{id: id} do
+      :ok = Settings.add_key("groq", "gsk_kept_0000")
+      assert Settings.delete_brain("groq") == :ok
+      assert Settings.keys("groq") == ["gsk_kept_0000"]
+
+      assert Settings.delete_brain(id) == :ok
+      assert Settings.brain_ids(Settings.get()) == ["brain"]
+      assert Settings.brain(Settings.get())["model"] == "model-1"
+    end
+  end
+
+  describe "for_session/1" do
+    setup do
+      :ok = Settings.put(["brain", "model"], "model-1")
+      :ok = Settings.put(["brain", "effort"], "low")
+      {:ok, id} = Settings.add_brain()
+      :ok = Settings.put([id, "model"], "model-2")
+      %{id: id}
+    end
+
+    defp for_choices(choices),
+      do: Settings.for_session(%Iexcat.Sessions.Session{choices: choices})
+
+    test "without choices it is the settings" do
+      assert for_choices(%{}) == Settings.get()
+    end
+
+    test "choices replace only what they name", %{id: id} do
+      settings = for_choices(%{"brain" => %{"id" => "brain", "model" => "own"}})
+
+      assert %{"id" => "brain", "model" => "own", "effort" => "low"} = Settings.brain(settings)
+
+      settings =
+        for_choices(%{
+          "brain" => %{"id" => id, "effort" => "max"},
+          "answers" => %{"length" => "long"},
+          "mouth" => %{"voice_id" => "v1", "voice_name" => "Sarah"}
+        })
+
+      assert %{"id" => ^id, "model" => "model-2", "effort" => "max"} = Settings.brain(settings)
+      assert settings["answers"]["length"] == "long"
+      assert %{"voice_id" => "v1", "speed" => 1.0} = settings["mouth"]
+    end
+
+    test "memory and search are off only for the Brain that refused tools", %{id: id} do
+      refused = Map.take(Settings.brain(Settings.get()), ~w(id format base_url model effort))
+      on? = fn settings -> {settings["memory"]["enabled"], settings["search"]["enabled"]} end
+      both = on?.(Settings.get())
+
+      assert on?.(for_choices(%{"no_tools" => refused})) == {false, false}
+
+      for brain <- [
+            %{"id" => id},
+            %{"id" => "brain", "model" => "own"},
+            %{"id" => "brain", "effort" => "max"}
+          ] do
+        assert on?.(for_choices(%{"no_tools" => refused, "brain" => brain})) == both
+      end
+
+      :ok = Settings.put(["brain", "model"], "model-3")
+      assert on?.(for_choices(%{"no_tools" => refused})) == both
+    end
+
+    test "a removed provider's choice is ignored whole", %{id: id} do
+      :ok = Settings.delete_brain(id)
+
+      settings =
+        for_choices(%{
+          "brain" => %{"id" => id, "model" => "own", "effort" => "max"},
+          "answers" => %{"length" => "long"}
+        })
+
+      assert %{"id" => "brain", "model" => "model-1", "effort" => "low"} =
+               Settings.brain(settings)
+
+      assert settings["answers"]["length"] == "long"
+    end
+  end
 end

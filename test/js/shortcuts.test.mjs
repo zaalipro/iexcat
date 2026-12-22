@@ -110,3 +110,28 @@ test("the hold key acts in ptt-reply mode", t => {
   }
   assert.deepEqual(calls, ["ptt-reply: ptt", "ptt-reply: release"])
 })
+
+test("an open sheet stops shortcuts on a phone only", t => {
+  const events = new AbortController()
+  const calls = []
+  let laptop = false
+  globalThis.window = new EventTarget()
+  globalThis.document = new EventTarget()
+  globalThis.matchMedia = () => ({matches: laptop})
+  t.after(() => {
+    events.abort()
+    delete globalThis.window
+    delete globalThis.document
+    delete globalThis.matchMedia
+  })
+  bindShortcuts({
+    el: {closest: () => ({}), dataset: {}, querySelector: () => null}, currentSession: "1",
+    toggleVoice() { calls.push("toggle") },
+  }, events.signal)
+  const press = () => window.dispatchEvent(Object.assign(new Event("keydown"), {code: "KeyV", altKey: true}))
+  press()
+  assert.deepEqual(calls, [])
+  laptop = true
+  press()
+  assert.deepEqual(calls, ["toggle"])
+})

@@ -127,7 +127,12 @@
               <% true -> %>
             <% end %>
           </div>
-          <.searches searches={@streams.searches} voice_off={@orb_state == :idle} />
+          <.search_bar
+            :if={@searches != []}
+            searches={@searches}
+            telling={@telling}
+            voice_off={@orb_state == :idle}
+          />
           <p id="voice-note" class="voice-note" phx-update="ignore" role="status"></p>
         <% else %>
           <div class="empty" id="empty-state">
@@ -160,24 +165,102 @@
           <.icon name="hero-play-solid" class="size-6 voice-play" />
           <.icon name="hero-stop-solid" class="size-6 voice-stop" />
         </button>
-        <div
-          id="audio-devices"
-          phx-hook="AudioDevices"
-          phx-update="ignore"
-          data-microphone={@device["microphone"]}
-          data-speaker={@device["speaker"]}
+        <%!-- The AudioDevices hook opens and closes the panel --%>
+        <button
+          id="device-toggle"
+          class="round"
+          title="Menu"
+          aria-label="Menu"
+          aria-controls="device-panel"
+          aria-expanded="false"
+          phx-mounted={JS.ignore_attributes("aria-expanded")}
         >
-          <button
-            id="device-toggle"
-            class="round"
-            title="Audio devices"
-            aria-label="Audio devices"
-            aria-controls="device-panel"
-            aria-expanded="false"
+          <.icon name="hero-adjustments-horizontal" class="size-6" />
+        </button>
+        <section
+          id="device-panel"
+          aria-label="Menu"
+          hidden
+          phx-mounted={JS.ignore_attributes("hidden")}
+        >
+          <%!-- Recovery after a lost connection would send the provider again,
+          which drops the model and effort chosen with it. --%>
+          <form
+            id="choices-form"
+            phx-change="choose"
+            phx-submit="choose"
+            phx-auto-recover="ignore"
           >
-            <.icon name="hero-adjustments-horizontal" class="size-6" />
-          </button>
-          <section id="device-panel" aria-label="Audio devices" hidden>
+            <.input
+              type="select"
+              id="choice-provider"
+              name="provider"
+              label="Provider"
+              value={@brain["id"]}
+              options={provider_options(@talk)}
+              class="menu-select"
+            />
+            <.input
+              type="select"
+              id="choice-model"
+              name="model"
+              label="Model"
+              value={@brain["model"]}
+              options={model_options(@models, @brain["model"])}
+              disabled={@models == [] and :models not in @failed}
+              class="menu-select"
+            />
+            <.input
+              type="select"
+              id="choice-effort"
+              name="effort"
+              label="Thinking"
+              value={@brain["effort"] || ""}
+              options={for {value, label} <- Settings.efforts(), do: {label, value}}
+              class="menu-select"
+            />
+            <div
+              id="choice-length"
+              class="menu-row"
+              role="radiogroup"
+              aria-labelledby="choice-length-label"
+            >
+              <span id="choice-length-label" class="label">Answers</span>
+              <div class="menu-seg">
+                <label :for={{value, label} <- Settings.lengths()}>
+                  <input
+                    type="radio"
+                    name="length"
+                    value={value}
+                    checked={value == @talk["answers"]["length"]}
+                  />{label}
+                </label>
+              </div>
+            </div>
+          </form>
+          <p :if={:models in @failed} id="models-note" class="menu-note">
+            The model list couldn't be loaded.
+          </p>
+          <div class="menu-note">
+            <span>For this conversation only</span>
+            <button
+              :if={@session.choices != %{}}
+              type="button"
+              id="choices-reset"
+              class="txt-btn"
+              phx-click="clear_choices"
+            >
+              Use defaults
+            </button>
+          </div>
+          <hr />
+          <div
+            id="audio-devices"
+            phx-hook="AudioDevices"
+            phx-update="ignore"
+            data-microphone={@device["microphone"]}
+            data-speaker={@device["speaker"]}
+          >
             <.input
               :for={{name, label} <- [{"microphone", "Microphone"}, {"speaker", "Speaker"}]}
               id={"#{name}-device"}
@@ -186,15 +269,57 @@
               label={label}
               value=""
               options={[{"System default", ""}]}
-              class="device-select"
+              class="menu-select"
             />
             <button id="allow-devices" type="button" class="txt-btn" hidden>
               Allow microphone to list devices
             </button>
             <button id="allow-speaker" type="button" class="txt-btn" hidden>Choose another speaker</button>
             <p id="device-status" role="status"></p>
-          </section>
-        </div>
+          </div>
+          <hr />
+          <button
+            type="button"
+            id="menu-advanced"
+            aria-controls="menu-voice"
+            aria-expanded="false"
+            phx-click={
+              JS.toggle_attribute({"aria-expanded", "true", "false"})
+              |> JS.toggle_attribute({"hidden", ""}, to: "#menu-voice")
+            }
+          >
+            Advanced <.icon name="hero-chevron-down" class="size-4" />
+          </button>
+          <div id="menu-voice" phx-hook="VoicePreview" data-speaker={@device["speaker"]} hidden>
+            <audio id="choice-audio" preload="none" phx-update="ignore"></audio>
+            <div class="menu-row">
+              <.input
+                type="select"
+                id="choice-voice"
+                name="voice"
+                form="choices-form"
+                label="Voice"
+                value={elem(voice_in_use(@talk["mouth"]), 1)}
+                options={voice_options(@talk["mouth"], @voices)}
+                class="menu-select"
+              />
+              <button
+                :if={url = sample(@talk["mouth"], @voices)}
+                type="button"
+                class="play"
+                data-preview={url}
+                aria-label="Play a sample of this voice"
+                aria-pressed="false"
+              >
+                <.icon name="hero-play-solid" class="size-3 i-play" />
+                <.icon name="hero-pause-solid" class="size-3 i-pause" />
+              </button>
+            </div>
+            <p :if={:voices in @failed} id="voices-note" class="menu-note">
+              The voice list couldn't be loaded.
+            </p>
+          </div>
+        </section>
       </div>
       <.form
         :if={@session}
@@ -228,6 +353,8 @@
       notes={@notes}
       memory={@memory}
       transcript={@transcript}
+      searches={@searches}
+      telling={@telling}
       session={@session}
       files_rev={@files_rev}
     />
@@ -255,6 +382,15 @@
       <span>{state_label(@orb_state)}</span>
     </button>
 
+    <%!-- Takes the click beside Settings, so it can't also start the microphone. --%>
+    <.link
+      :if={@live_action == :settings}
+      patch={if @session, do: ~p"/s/#{@session.id}", else: ~p"/"}
+      id="settings-backdrop"
+      class="settings-backdrop"
+      aria-hidden="true"
+      tabindex="-1"
+    ></.link>
     <.live_component
       :if={@live_action == :settings}
       module={IexcatWeb.SettingsComponent}

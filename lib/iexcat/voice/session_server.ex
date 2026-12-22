@@ -11,7 +11,8 @@ defmodule Iexcat.Voice.SessionServer do
     * `{:audio, turn, idx, rate, pcm}`, then `{:sentence_done, turn, idx}`
     * `{:toast, text}`, `{:error, text}` and `:taken_over`
 
-  State, captions and toasts are also broadcast on `"session:<id>"`.
+  State, captions and toasts are also broadcast on `"session:<id>"`, and so is
+  `{:telling, search_id}` when an answer to a search starts being read out.
 
   Each reply runs in one `Task` tagged with a turn id that only grows.
   Interrupting kills the task and bumps the id, so nothing from the old turn
@@ -261,7 +262,8 @@ defmodule Iexcat.Voice.SessionServer do
 
   def handle_call({:text, from, text, audio?}, _from, %{channel: from} = s) do
     text = String.trim(text)
-    settings = Settings.get()
+    settings = settings(s.session_id)
+    brain = Settings.brain(settings)
 
     cond do
       text == "" or byte_size(text) > 32_000 or String.length(text) > 8_000 ->
@@ -270,7 +272,7 @@ defmodule Iexcat.Voice.SessionServer do
       s.transcribing != nil ->
         {:reply, {:error, "Wait for transcription to finish before sending."}, s}
 
-      settings["brain"]["base_url"] in [nil, ""] or settings["brain"]["model"] in [nil, ""] ->
+      brain["base_url"] in [nil, ""] or brain["model"] in [nil, ""] ->
         {:reply, {:error, "Choose a Brain endpoint and model in Settings."}, s}
 
       true ->
@@ -577,7 +579,7 @@ defmodule Iexcat.Voice.SessionServer do
   defp turn_start(s), do: s
 
   defp begin_ears(s) do
-    settings = Settings.get()
+    settings = settings(s.session_id)
     %{s | settings: settings, ears: Ears.begin(settings, self())}
   end
 
@@ -731,6 +733,7 @@ defmodule Iexcat.Voice.SessionServer do
     session = Sessions.get_session!(s.session_id)
     project = Projects.get_project!(session.project_id)
     settings = if mode == :voice, do: Mouth.with_keys(s.settings), else: s.settings
+    brain = Settings.brain(settings)
     delivery = opts[:delivery]
     tools = offered_tools(settings, delivery)
     offered = Enum.map(tools, & &1.name)
@@ -752,7 +755,7 @@ defmodule Iexcat.Voice.SessionServer do
       project: project,
       session: session,
       mode: mode,
-      brain: brain_config(settings),
+      brain: Brain.config(brain),
       offered: offered,
       full: if(delivery, do: [delivery.id], else: []),
       note: note,
@@ -760,7 +763,7 @@ defmodule Iexcat.Voice.SessionServer do
     }
 
     request =
-      %Request{messages: history(ctx, []), effort: settings["brain"]["effort"]}
+      %Request{messages: history(ctx, []), effort: brain["effort"]}
       |> put_tools(ctx, tools)
 
     task = Task.async(fn -> run_reply(Map.put(ctx, :request, request)) end)
@@ -1010,7 +1013,7 @@ defmodule Iexcat.Voice.SessionServer do
   defp turn_event({:text_fallback, text}, s), do: put_in(s.reply.fallback, text)
 
   defp turn_event({:audio, idx, rate, pcm}, s) do
-    s = if s.state == :speaking, do: s, else: set_state(s, :speaking)
+    s = if s.state == :speaking, do: s, else: s |> set_state(:speaking) |> tell()
     send_channel(s, {:audio, s.turn, idx, rate, pcm})
     s
   end
@@ -1200,12 +1203,14 @@ defmodule Iexcat.Voice.SessionServer do
   # row. One the user clicked takes a stopped question's place, as a typed
   # message does: words joined to it would come before the answer.
   defp start_delivery(s, search, mode) do
-    s = %{s | settings: Settings.get(), pending_user: nil, queue: List.delete(s.queue, search)}
+    queue = List.delete(s.queue, search)
+    s = %{s | settings: settings(s.session_id), pending_user: nil, queue: queue}
     {:ok, event} = Sessions.add_message(s.session_id, event_attrs(search))
 
     s
     |> set_state(if(mode == :text, do: :chatting, else: :thinking))
     |> start_reply(nil, mode, delivery: search, event: event)
+    |> tell()
   end
 
   # After a push-to-talk reply was played, the waiting answers follow straight
@@ -1294,6 +1299,15 @@ defmodule Iexcat.Voice.SessionServer do
 
     s
   end
+
+  # Which search is being answered. Again once it is spoken: a noise heard
+  # while it was being thought up went through the state `:listening`.
+  defp tell(%{reply: %{delivery: %{search: %{id: id}}}} = s) do
+    Phoenix.PubSub.broadcast(Iexcat.PubSub, "session:#{s.session_id}", {:telling, id})
+    s
+  end
+
+  defp tell(s), do: s
 
   defp broadcast_state(s) do
     Phoenix.PubSub.broadcast(Iexcat.PubSub, "session:#{s.session_id}", {:state, s.state})
@@ -1472,9 +1486,10 @@ defmodule Iexcat.Voice.SessionServer do
 
   defp usable_say(_call), do: nil
 
-  # The Brain refused the tools: each feature whose tools the request offered
-  # is turned off, in Settings and for the rest of this reply, so a compaction
-  # in a later context-length retry offers no save_memory either.
+  # The Brain refused the tools: the features whose tools the request offered
+  # are off in this conversation while it uses this Brain, and for the rest of
+  # this reply, so a compaction in a later context-length retry offers no
+  # save_memory either.
   defp turn_off_features(ctx, tools) do
     names = Enum.map(tools, & &1.name)
 
@@ -1486,9 +1501,9 @@ defmodule Iexcat.Voice.SessionServer do
           Enum.any?(feature_tools, &(&1.name in names)),
           do: {key, label}
 
-    :ok = Settings.put_many(for {key, _label} <- features, do: {[key, "enabled"], false})
+    :ok = Sessions.refuse_tools(ctx.session_id, Settings.brain(ctx.settings))
     labels = Enum.map_join(features, " and ", &elem(&1, 1))
-    notice = "Your Brain model doesn't support tools, so I turned off #{labels}."
+    notice = "This model doesn't support tools, so #{labels} won't work in this conversation."
     send(ctx.server, {:turn, ctx.turn, {:notice, notice}})
 
     Enum.reduce(features, %{ctx | offered: []}, fn {key, _label}, ctx ->
@@ -1510,7 +1525,8 @@ defmodule Iexcat.Voice.SessionServer do
   defp put_tools(request, ctx, tools) do
     delivery = ctx.delivery != nil
     note = if delivery, do: nil, else: ctx.note
-    opts = [tools: Enum.map(tools, & &1.name), delivery: delivery, note: note]
+    length = ctx.settings["answers"]["length"]
+    opts = [tools: Enum.map(tools, & &1.name), delivery: delivery, length: length, note: note]
     %{request | tools: tools, system: Prompt.system(ctx.project, ctx.session, ctx.mode, opts)}
   end
 
@@ -1659,11 +1675,12 @@ defmodule Iexcat.Voice.SessionServer do
   defp compact_if_due(s, _usage), do: s
 
   defp compact(session_id) do
-    settings = Settings.get()
     session = Sessions.get_session!(session_id)
+    settings = Settings.for_session(session)
     project = Projects.get_project!(session.project_id)
+    brain = settings |> Settings.brain() |> Brain.config()
 
-    case Compactor.compact(session, project, settings, brain_config(settings)) do
+    case Compactor.compact(session, project, settings, brain) do
       {:ok, _summary} ->
         :ok
 
@@ -1673,14 +1690,7 @@ defmodule Iexcat.Voice.SessionServer do
     end
   end
 
-  defp brain_config(settings) do
-    brain = settings["brain"]
-
-    %{
-      format: brain["format"],
-      base_url: brain["base_url"] || "",
-      api_keys: Settings.keys("brain"),
-      model: brain["model"]
-    }
-  end
+  # Settings with this conversation's own choices.
+  defp settings(session_id),
+    do: session_id |> Sessions.get_session!() |> Settings.for_session()
 end

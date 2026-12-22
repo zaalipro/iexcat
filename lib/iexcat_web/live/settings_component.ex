@@ -2,8 +2,11 @@ defmodule IexcatWeb.SettingsComponent do
   @moduledoc """
   The Settings panel: a full-height panel at 1024 px and wider, a page below
   that. Sections, order, controls and copy follow the "Settings" mockup:
-  Provider keys, Ears, Turn detection, Brain, Mouth, Memory and long
-  conversations, Web search, Access, Look.
+  Provider keys, Ears, Turn detection, Brain, Answers, Mouth, Memory and long
+  conversations, Web search, Access, Look. A click beside the panel closes it.
+
+  The Brain section shows one of the saved providers at a time (`brain_view`).
+  Its fields are named by that provider's id, which is also its keys' name.
 
   Preferences save through `phx-change`. Credentials require an explicit
   submission. Saved keys are validated straight away; only masked hints are rendered.
@@ -24,7 +27,10 @@ defmodule IexcatWeb.SettingsComponent do
   alias Iexcat.Mcp.Paste
   alias Iexcat.Providers.{Cohere, ElevenLabs, Groq}
 
-  @key_names ~w(groq elevenlabs cohere brain tavily brave)
+  import Iexcat.Settings, only: [secret_name: 1]
+
+  # The keys with a row of their own. The Brain providers have theirs.
+  @key_names ~w(groq elevenlabs cohere tavily brave)
   @max_keys 6
   @custom "__custom__"
 
@@ -72,13 +78,6 @@ defmodule IexcatWeb.SettingsComponent do
     {"anthropic", "Anthropic"},
     {"openai_responses", "OpenAI Responses"}
   ]
-  @efforts [
-    {"", "Don't send"},
-    {"low", "Low"},
-    {"medium", "Medium"},
-    {"high", "High"},
-    {"max", "Max"}
-  ]
 
   @mouth_providers [{"elevenlabs", "ElevenLabs"}, {"groq", "Groq"}]
   @el_models [
@@ -101,9 +100,7 @@ defmodule IexcatWeb.SettingsComponent do
     {["turn", "sensitivity"], :sensitivity},
     {["turn", "interrupt_by_voice"], :bool},
     {["ears", "language"], :language},
-    {["brain", "format"], {:one_of, Enum.map(@formats, &elem(&1, 0))}},
-    {["brain", "base_url"], :trim},
-    {["brain", "effort"], :effort},
+    {["answers", "length"], {:one_of, Enum.map(Settings.lengths(), &elem(&1, 0))}},
     {["mouth", "provider"], {:one_of, Enum.map(@mouth_providers, &elem(&1, 0))}},
     {["mouth", "model"], :string},
     {["mouth", "speed"], {:float, 0.7, 1.2}},
@@ -116,6 +113,14 @@ defmodule IexcatWeb.SettingsComponent do
     {["memory", "compact_prompt"], :string},
     {["search", "enabled"], :bool},
     {["look", "playful"], :bool}
+  ]
+
+  # The same for each Brain provider, under its id.
+  @brain_fields [
+    {"name", :trim},
+    {"format", {:one_of, Enum.map(@formats, &elem(&1, 0))}},
+    {"base_url", :trim},
+    {"effort", :effort}
   ]
 
   @impl true
@@ -134,6 +139,8 @@ defmodule IexcatWeb.SettingsComponent do
        voice_query: "",
        library: nil,
        voice_note: nil,
+       brain_view: nil,
+       brain_refreshing: false,
        brain_models: nil,
        brain_models_error: nil,
        brain_suggested: nil,
@@ -156,18 +163,17 @@ defmodule IexcatWeb.SettingsComponent do
     socket = assign(socket, assigns)
 
     if socket.assigns.loaded do
-      {:ok, socket}
+      {:ok, keep_brain_view(socket)}
     else
       {:ok,
        socket
        |> assign(loaded: true)
-       |> refresh_keys()
+       |> show_brain(nil)
        |> check_key("groq")
        |> check_key("elevenlabs")
        |> check_key("cohere")
        |> check_key("tavily")
        |> check_key("brave")
-       |> load_brain_models()
        |> check_groq_mouth()}
     end
   end
@@ -180,7 +186,7 @@ defmodule IexcatWeb.SettingsComponent do
         %{"intent" => "save_key", "provider" => name, "api_key" => raw} = params,
         socket
       )
-      when name in @key_names and is_binary(raw) and not is_map_key(params, "_target") do
+      when secret_name(name) and is_binary(raw) and not is_map_key(params, "_target") do
     value = String.trim(raw)
 
     socket =
@@ -213,7 +219,7 @@ defmodule IexcatWeb.SettingsComponent do
   # showed it (an earlier Remove still unanswered, a reorder, another device)
   # loses the key that was clicked and no other.
   def handle_event("remove_key", %{"provider" => name, "id" => id}, socket)
-      when name in @key_names and is_binary(id) do
+      when secret_name(name) and is_binary(id) do
     :ok = Settings.delete_key(name, id)
     socket = socket |> put_note(name, nil) |> keys_saved()
 
@@ -223,7 +229,7 @@ defmodule IexcatWeb.SettingsComponent do
   # From the KeyOrder hook, which has already moved the bars. Statuses follow
   # the keys by id.
   def handle_event("reorder_keys", %{"provider" => name, "ids" => ids}, socket)
-      when name in @key_names and is_list(ids) do
+      when secret_name(name) and is_list(ids) do
     :ok = Settings.reorder_keys(name, ids)
     {:noreply, keys_saved(socket)}
   end
@@ -272,7 +278,7 @@ defmodule IexcatWeb.SettingsComponent do
     {special, socket} = special_changes(params, current, socket)
 
     changes =
-      for {path, type} <- @fields,
+      for {path, type} <- @fields ++ brain_fields(current),
           raw = dig(params, path),
           is_binary(raw),
           {:ok, value} <- [cast(type, raw)],
@@ -288,8 +294,37 @@ defmodule IexcatWeb.SettingsComponent do
 
   def handle_event("use_suggested", _params, %{assigns: %{brain_suggested: url}} = socket)
       when is_binary(url) do
-    :ok = Settings.put(["brain", "base_url"], url)
-    {:noreply, after_save(socket, [["brain", "base_url"]])}
+    path = [socket.assigns.brain_view, "base_url"]
+    :ok = Settings.put(path, url)
+    {:noreply, after_save(socket, [path])}
+  end
+
+  def handle_event("pick_brain", %{"id" => id}, %{assigns: %{brain_view: id}} = socket),
+    do: {:noreply, socket}
+
+  def handle_event("pick_brain", %{"id" => id}, socket), do: {:noreply, show_brain(socket, id)}
+
+  def handle_event("add_brain", _params, socket) do
+    {:ok, id} = Settings.add_brain()
+    {:noreply, socket |> after_save([["brains"]]) |> show_brain(id)}
+  end
+
+  def handle_event("default_brain", %{"id" => id}, socket) do
+    :ok = Settings.put(["brain_id"], id)
+    {:noreply, after_save(socket, [["brain_id"]])}
+  end
+
+  # The button names its provider, so a page that another device has moved to a
+  # different one can't remove that one instead.
+  def handle_event("remove_brain", %{"id" => id}, socket) do
+    # {:error, :last} when the others were removed on another device meanwhile.
+    _ = Settings.delete_brain(id)
+    {:noreply, after_save(socket, [["brains"]])}
+  end
+
+  def handle_event("refresh_brain_models", _params, socket) do
+    :ok = Catalog.refresh(:brain_models)
+    {:noreply, socket |> assign(brain_refreshing: true) |> load_brain_models()}
   end
 
   def handle_event("check_groq_speech", _params, socket) do
@@ -297,12 +332,15 @@ defmodule IexcatWeb.SettingsComponent do
   end
 
   def handle_event("test_brain", _params, socket) do
-    config = brain_config()
+    brain = Settings.brain(Settings.get(), socket.assigns.brain_view)
+    config = Brain.config(brain)
 
     {:noreply,
      socket
      |> assign(brain_test: :testing)
-     |> start_async(:brain_test, fn -> {config.model, Brain.test_connection(config)} end)}
+     |> start_async({:brain_test, brain["id"]}, fn ->
+       {config.model, Brain.test_connection(config, brain["effort"])}
+     end)}
   end
 
   def handle_event("voice_tab", %{"tab" => tab}, socket) when tab in ~w(mine lib) do
@@ -377,7 +415,12 @@ defmodule IexcatWeb.SettingsComponent do
 
   ## Async results
 
+  # A model list or a test of a provider no longer shown changes nothing.
   @impl true
+  def handle_async({_, id}, _result, %{assigns: %{brain_view: shown}} = socket)
+      when id != shown,
+      do: {:noreply, socket}
+
   def handle_async(:groq, {:ok, %{checks: checks}}, socket) do
     models = Enum.find_value(checks, fn {_id, r} -> match?({:ok, _}, r) && elem(r, 1) end)
 
@@ -419,8 +462,8 @@ defmodule IexcatWeb.SettingsComponent do
   def handle_async(:brave, {:ok, %{checks: checks}}, socket),
     do: {:noreply, put_checks(socket, "brave", checks, &brave_line/1)}
 
-  def handle_async(:brain_models, {:ok, {result, checks}}, socket) do
-    socket = put_checks(socket, "brain", checks, &groq_line/1)
+  def handle_async({:brain_models, id}, {:ok, {result, checks}}, socket) do
+    socket = socket |> assign(brain_refreshing: false) |> put_checks(id, checks, &groq_line/1)
 
     {:noreply,
      case result do
@@ -439,7 +482,7 @@ defmodule IexcatWeb.SettingsComponent do
      end}
   end
 
-  def handle_async(:brain_test, {:ok, {model, result}}, socket) do
+  def handle_async({:brain_test, _id}, {:ok, {model, result}}, socket) do
     status =
       case result do
         {:ok, %{first_token_ms: ms, tools: tools}} ->
@@ -498,16 +541,16 @@ defmodule IexcatWeb.SettingsComponent do
        name when name in [:groq, :elevenlabs, :cohere, :tavily, :brave] ->
          check_failed(socket, to_string(name), line)
 
-       :brain_test ->
+       {:brain_test, _id} ->
          assign(socket, brain_test: {:err, line})
 
        :groq_mouth ->
          assign(socket, groq_speech: {:err, line})
 
-       :brain_models ->
+       {:brain_models, id} ->
          socket
-         |> assign(brain_models: nil, brain_models_error: line)
-         |> check_failed("brain", line)
+         |> assign(brain_models: nil, brain_models_error: line, brain_refreshing: false)
+         |> check_failed(id, line)
 
        _other ->
          assign(socket, voice_note: {:err, line})
@@ -596,28 +639,57 @@ defmodule IexcatWeb.SettingsComponent do
     end
   end
 
+  # Shows the Brain provider `id`, or the default one, and drops what was
+  # loaded for the one shown before.
+  defp show_brain(socket, id) do
+    socket
+    |> assign(
+      brain_view: Settings.brain(socket.assigns.settings, id)["id"],
+      brain_refreshing: false,
+      brain_models: nil,
+      brain_models_error: nil,
+      brain_suggested: nil,
+      brain_custom: false,
+      brain_test: nil
+    )
+    |> refresh_keys()
+    |> load_brain_models()
+  end
+
+  # The provider shown may be gone: removed here, or on another device.
+  defp keep_brain_view(%{assigns: %{brain_view: id, settings: settings}} = socket) do
+    if id in Settings.brain_ids(settings), do: socket, else: show_brain(socket, nil)
+  end
+
   # Each key's own check runs first, so the list (which rotates through the
   # keys) is mostly read back from the cache.
   defp load_brain_models(socket) do
-    keys = Settings.keys("brain")
+    brain = Settings.brain(Settings.get(), socket.assigns.brain_view)
+    id = brain["id"]
+    keys = Settings.keys(id)
 
-    if String.trim(Settings.get()["brain"]["base_url"] || "") == "" do
+    if String.trim(brain["base_url"] || "") == "" do
       socket
       |> assign(brain_models: nil, brain_models_error: nil, brain_suggested: nil)
-      |> put_statuses("brain", %{})
+      |> assign(brain_refreshing: false)
+      |> put_statuses(id, %{})
     else
       socket
-      |> put_statuses("brain", Map.new(keys, &{Settings.key_id(&1), :checking}))
-      |> start_async(:brain_models, fn ->
-        checks = Enum.map(keys, &{Settings.key_id(&1), Catalog.brain_models(&1)})
-        {Catalog.brain_models(), checks}
+      |> put_statuses(id, Map.new(keys, &{Settings.key_id(&1), :checking}))
+      |> start_async({:brain_models, id}, fn ->
+        checks = Enum.map(keys, &{Settings.key_id(&1), Catalog.brain_models(brain, &1)})
+        {Catalog.brain_models(brain), checks}
       end)
     end
   end
 
-  defp recheck(socket, "brain"), do: load_brain_models(socket)
   defp recheck(socket, "groq"), do: socket |> check_key("groq") |> check_groq_mouth()
-  defp recheck(socket, name), do: check_key(socket, name)
+  defp recheck(socket, name) when name in @key_names, do: check_key(socket, name)
+
+  # A Brain provider's keys: only the one shown is checked.
+  defp recheck(socket, id) do
+    if id == socket.assigns.brain_view, do: load_brain_models(socket), else: socket
+  end
 
   defp check_groq_mouth(socket, purpose \\ :probe) do
     mouth = socket.assigns.settings["mouth"]
@@ -666,6 +738,12 @@ defmodule IexcatWeb.SettingsComponent do
 
   ## Saving
 
+  # The form names a provider by its id, so a change always lands on the
+  # provider it was made in, also when LiveView sends it again after a reconnect.
+  defp brain_fields(settings) do
+    for id <- Settings.brain_ids(settings), {key, type} <- @brain_fields, do: {[id, key], type}
+  end
+
   # Fields whose meaning depends on another one in the same change.
   defp special_changes(params, current, socket) do
     {brain, socket} = brain_model_change(params, current, socket)
@@ -706,8 +784,9 @@ defmodule IexcatWeb.SettingsComponent do
 
   # The model select has "Type a model ID…", which reveals a text field.
   defp brain_model_change(params, current, socket) do
-    selected = dig(params, ["brain", "model"])
-    typed = params |> dig(["brain", "custom_model"]) |> trimmed()
+    id = Enum.find(Settings.brain_ids(current), &is_map_key(params, &1))
+    selected = dig(params, [id, "model"])
+    typed = params |> dig([id, "custom_model"]) |> trimmed()
 
     {model, socket} =
       cond do
@@ -716,8 +795,8 @@ defmodule IexcatWeb.SettingsComponent do
         true -> {typed, socket}
       end
 
-    if model not in [nil, "", current["brain"]["model"]],
-      do: {[{["brain", "model"], model}], socket},
+    if model not in [nil, "", get_in(current, [id, "model"])],
+      do: {[{[id, "model"], model}], socket},
       else: {[], socket}
   end
 
@@ -753,15 +832,18 @@ defmodule IexcatWeb.SettingsComponent do
     socket =
       socket
       |> assign(settings: Settings.get())
+      |> keep_brain_view()
       |> saved()
 
+    view = socket.assigns.brain_view
+
     socket =
-      if Enum.any?(paths, &match?(["brain" | _], &1)),
+      if Enum.any?(paths, &match?([^view | _], &1)),
         do: assign(socket, brain_test: nil),
         else: socket
 
     socket =
-      if touched?.([["brain", "format"], ["brain", "base_url"]]),
+      if touched?.([[view, "format"], [view, "base_url"]]),
         do: load_brain_models(socket),
         else: socket
 
@@ -786,7 +868,9 @@ defmodule IexcatWeb.SettingsComponent do
   end
 
   defp cast(:effort, ""), do: {:ok, nil}
-  defp cast(:effort, value), do: cast({:one_of, ~w(low medium high max)}, value)
+
+  defp cast(:effort, value),
+    do: cast({:one_of, Enum.map(Settings.efforts(), &elem(&1, 0))}, value)
 
   defp cast(:sensitivity, value) do
     case Integer.parse(value) do
@@ -911,28 +995,17 @@ defmodule IexcatWeb.SettingsComponent do
   defp tavily_line({:ok, :ready}), do: "Works. tavily_search ready."
   defp brave_line({:ok, :valid}), do: "Works."
 
-  # Every provider's saved keys (Settings.key_list/1), marking the one that
-  # last worked.
+  # The saved keys (Settings.key_list/1) of every row and of the Brain provider
+  # shown, marking the one that last worked.
   defp refresh_keys(socket) do
     keys =
-      Map.new(@key_names, fn name ->
+      Map.new([socket.assigns.brain_view | @key_names], fn name ->
         in_use = Keys.in_use(name, Settings.keys(name))
         list = Enum.with_index(Settings.key_list(name), &Map.put(&1, :in_use, &2 == in_use))
         {name, list}
       end)
 
     assign(socket, keys: keys)
-  end
-
-  defp brain_config do
-    brain = Settings.get()["brain"]
-
-    %{
-      format: brain["format"],
-      base_url: brain["base_url"],
-      api_keys: Settings.keys("brain"),
-      model: brain["model"]
-    }
   end
 
   defp delimit(n) do
@@ -1277,7 +1350,7 @@ defmodule IexcatWeb.SettingsComponent do
   def render(assigns) do
     s = assigns.settings
     mouth = s["mouth"]
-    brain = s["brain"]
+    brain = Settings.brain(s, assigns.brain_view)
 
     brain_custom? =
       assigns.brain_custom or assigns.brain_models == nil or
@@ -1290,6 +1363,10 @@ defmodule IexcatWeb.SettingsComponent do
         ears: s["ears"],
         turn: s["turn"],
         brain: brain,
+        brains: Enum.map(Settings.brain_ids(s), &Settings.brain(s, &1)),
+        default_brain: Settings.brain(s)["id"],
+        answer_length: s["answers"]["length"],
+        lengths: Settings.lengths(),
         mouth: mouth,
         memory: s["memory"],
         search: s["search"],
@@ -1306,7 +1383,7 @@ defmodule IexcatWeb.SettingsComponent do
         ears_providers: @ears_providers,
         mouth_providers: @mouth_providers,
         formats: @formats,
-        efforts: @efforts,
+        efforts: Settings.efforts(),
         languages: ears_languages(s["ears"]),
         custom: @custom,
         playful_hint:
@@ -1330,7 +1407,7 @@ defmodule IexcatWeb.SettingsComponent do
             <h3>Provider keys</h3>
           </div>
           <p class="d">
-            Keys are encrypted on your server and shared across signed-in devices. Ears and Mouth share these keys; Cohere only does Ears, since it has no text to speech. The Brain has its own key below. If a key is rejected or runs out, the next one is tried.
+            Keys are encrypted on your server and shared across signed-in devices. Ears and Mouth share these keys; Cohere only does Ears, since it has no text to speech. Each Brain provider has its own keys below. If a key is rejected or runs out, the next one is tried.
           </p>
           <div
             :for={
@@ -1490,11 +1567,48 @@ defmodule IexcatWeb.SettingsComponent do
           <div class="st-h">
             <h3>Brain</h3><span>Any provider, any model</span>
           </div>
+          <div id="brain-list" class="chips" role="group" aria-label="Brain providers">
+            <button
+              :for={b <- @brains}
+              type="button"
+              class="chip"
+              id={"brain-pick-#{b["id"]}"}
+              aria-pressed={to_string(b["id"] == @brain["id"])}
+              phx-click="pick_brain"
+              phx-value-id={b["id"]}
+              phx-target={@myself}
+            >
+              <span>{b["label"]}</span>
+              <small :if={b["id"] == @default_brain}>Default</small>
+            </button>
+            <button
+              type="button"
+              class="chip add"
+              id="brain-add"
+              phx-click="add_brain"
+              phx-target={@myself}
+            >
+              Add provider
+            </button>
+          </div>
           <form id="brain-form" phx-change="save" phx-target={@myself}>
             <div class="f">
+              <label for="brain-name">Name</label>
+              <input
+                class="inp"
+                id="brain-name"
+                name={"s[#{@brain["id"]}][name]"}
+                value={@brain["name"]}
+                placeholder={@brain["label"]}
+                autocomplete="off"
+                phx-debounce="blur"
+              />
+            </div>
+            <%!-- New radios for each provider: renaming checked ones in place unchecks them. --%>
+            <div class="f" id={"brain-format-#{@brain["id"]}"}>
               <div class="lb">API format</div>
               <.seg
-                name="s[brain][format]"
+                name={"s[#{@brain["id"]}][format]"}
                 value={@brain["format"]}
                 options={@formats}
                 label="API format"
@@ -1505,7 +1619,7 @@ defmodule IexcatWeb.SettingsComponent do
               <input
                 class="inp"
                 id="brain-base"
-                name="s[brain][base_url]"
+                name={"s[#{@brain["id"]}][base_url]"}
                 value={@brain["base_url"]}
                 placeholder={
                   if @brain["format"] == "anthropic",
@@ -1533,13 +1647,13 @@ defmodule IexcatWeb.SettingsComponent do
           </form>
           <div class="two">
             <div class="f">
-              <label :if={@keys["brain"] == []} for="brain-key-input">API key</label>
-              <div :if={@keys["brain"] != []} class="lb">API keys</div>
+              <label :if={@keys[@brain["id"]] == []} for={"#{@brain["id"]}-key-input"}>API key</label>
+              <div :if={@keys[@brain["id"]] != []} class="lb">API keys</div>
               <.key_list
-                name="brain"
+                name={@brain["id"]}
                 label="Brain"
-                list={@keys["brain"]}
-                statuses={@statuses["brain"]}
+                list={@keys[@brain["id"]]}
+                statuses={@statuses[@brain["id"]]}
                 notes={@key_notes}
                 placeholder="Not needed for some local servers"
                 empty_status={false}
@@ -1547,10 +1661,28 @@ defmodule IexcatWeb.SettingsComponent do
               />
             </div>
             <form class="f" id="brain-model-form" phx-change="save" phx-target={@myself}>
-              <label for={if @brain_models, do: "brain-model", else: "brain-custom-model"}>
-                Model
-              </label>
-              <select :if={@brain_models} class="sel" id="brain-model" name="s[brain][model]">
+              <div class="lb with-link">
+                <label for={if @brain_models, do: "brain-model", else: "brain-custom-model"}>
+                  Model
+                </label>
+                <button
+                  :if={@brain["base_url"] not in [nil, ""]}
+                  type="button"
+                  class="link-btn"
+                  id="brain-refresh"
+                  phx-click="refresh_brain_models"
+                  phx-target={@myself}
+                  disabled={@brain_refreshing}
+                >
+                  {if @brain_refreshing, do: "Refreshing…", else: "Refresh list"}
+                </button>
+              </div>
+              <select
+                :if={@brain_models}
+                class="sel"
+                id="brain-model"
+                name={"s[#{@brain["id"]}][model]"}
+              >
                 <option :if={@brain["model"] == "" and !@brain_custom?} value="" selected disabled>
                   Choose a model
                 </option>
@@ -1564,7 +1696,7 @@ defmodule IexcatWeb.SettingsComponent do
                 :if={@brain_custom?}
                 class={["inp", @brain_models && "below"]}
                 id="brain-custom-model"
-                name="s[brain][custom_model]"
+                name={"s[#{@brain["id"]}][custom_model]"}
                 value={@brain["model"]}
                 placeholder="Model ID"
                 aria-label="Model ID"
@@ -1580,7 +1712,7 @@ defmodule IexcatWeb.SettingsComponent do
           <div class="two">
             <form class="f" id="brain-effort-form" phx-change="save" phx-target={@myself}>
               <label for="brain-effort">Thinking effort</label>
-              <select class="sel" id="brain-effort" name="s[brain][effort]">
+              <select class="sel" id="brain-effort" name={"s[#{@brain["id"]}][effort]"}>
                 <.options options={@efforts} selected={@brain["effort"] || ""} />
               </select>
             </form>
@@ -1599,10 +1731,52 @@ defmodule IexcatWeb.SettingsComponent do
             </div>
           </div>
           <.status id="brain-test-status" line={test_line(@brain_test)} />
-          <p class="hint">
-            The model list comes from the endpoint. If it doesn't offer one, type the model ID. Higher thinking effort means longer pauses before replies.
+          <div :if={length(@brains) > 1} class="f btns">
+            <button
+              :if={@brain["id"] != @default_brain}
+              type="button"
+              class="btn"
+              id="brain-default"
+              phx-click="default_brain"
+              phx-value-id={@brain["id"]}
+              phx-target={@myself}
+            >
+              Make default
+            </button>
+            <button
+              type="button"
+              class="link-btn"
+              id="brain-remove"
+              phx-click="remove_brain"
+              phx-value-id={@brain["id"]}
+              phx-target={@myself}
+              data-confirm={"Remove #{@brain["label"]} and its saved keys?"}
+            >
+              Remove provider
+            </button>
+          </div>
+          <p class="hint" id="brain-hint">
+            The model list comes from the endpoint. If it doesn't offer one, type the model ID. Higher thinking effort means longer pauses before replies. A conversation can pick its own provider, model and effort in the menu.
           </p>
         </div>
+
+        <%!-- Answers --%>
+        <form class="st" id="answers-form" phx-change="save" phx-target={@myself}>
+          <div class="st-h">
+            <h3>Answers</h3><span>How long replies are</span>
+          </div>
+          <div class="f">
+            <.seg
+              name="s[answers][length]"
+              value={@answer_length}
+              options={@lengths}
+              label="Answer length"
+            />
+          </div>
+          <p class="hint" id="answers-hint">
+            Spoken, a short answer takes about 10 seconds, a medium one half a minute and a long one a minute and a half. A conversation can pick its own length in the menu.
+          </p>
+        </form>
 
         <%!-- Mouth --%>
         <div class="st" id="st-mouth">
@@ -1632,7 +1806,7 @@ defmodule IexcatWeb.SettingsComponent do
           <%= if @mouth["provider"] == "elevenlabs" do %>
             <div class="f">
               <div class="lb">Voice</div>
-              <div class="voices" id="voices" phx-hook=".VoicePreview" data-speaker={@speaker}>
+              <div class="voices" id="voices" phx-hook="VoicePreview" data-speaker={@speaker}>
                 <audio id="voice-audio" preload="none" phx-update="ignore"></audio>
                 <div class="v-tabs">
                   <button
@@ -1734,47 +1908,6 @@ defmodule IexcatWeb.SettingsComponent do
                   <% end %>
                 </div>
               </div>
-              <script :type={Phoenix.LiveView.ColocatedHook} name=".VoicePreview">
-                export default {
-                  mounted() {
-                    this.audio = this.el.querySelector("audio")
-                    this.playing = null
-                    this.audio.addEventListener("ended", () => this.stop())
-                    this.el.addEventListener("click", e => {
-                      const button = e.target.closest("[data-preview]")
-                      if (!button) return
-                      const url = button.dataset.preview
-                      if (this.playing === url) return this.stop()
-                      this.audio.pause()
-                      this.audio.src = url
-                      this.playing = url
-                      this.mark()
-                      const output = this.el.dataset.speaker
-                      if (this.audio.setSinkId && this.audio.sinkId !== output) {
-                        this.audio.setSinkId(output).then(() => {
-                          if (this.playing === url) return this.audio.play()
-                        }).catch(() => this.stop())
-                      } else {
-                        this.audio.play().catch(() => this.stop())
-                      }
-                    })
-                  },
-                  updated() { this.mark() },
-                  destroyed() { this.audio.pause() },
-                  stop() {
-                    this.audio.pause()
-                    this.playing = null
-                    this.mark()
-                  },
-                  mark() {
-                    this.el.querySelectorAll("[data-preview]").forEach(b => {
-                      const on = b.dataset.preview === this.playing
-                      b.classList.toggle("on", on)
-                      b.setAttribute("aria-pressed", String(on))
-                    })
-                  }
-                }
-              </script>
             </div>
             <p :if={@voice_note} class={["status", note_class(@voice_note)]} id="voice-picker-note">
               <i></i>{elem(@voice_note, 1)}
@@ -1902,7 +2035,7 @@ defmodule IexcatWeb.SettingsComponent do
             name="s[memory][enabled]"
             checked={@memory["enabled"]}
             label="Let the assistant save memories and edit notes"
-            hint="It does this while you talk and shows a short confirmation. Your Brain model needs tool calling for this. If it doesn't support it, this turns off and the app says why."
+            hint="It does this while you talk and shows a short confirmation. Your Brain model needs tool calling for this. If it doesn't support it, iexcat says so."
           />
           <div class="two">
             <div class="f">

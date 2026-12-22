@@ -1,14 +1,15 @@
 defmodule IexcatWeb.SearchesListTest do
   @moduledoc """
-  The main screen's list of web searches (`#searches`): rows read from the
-  database when a session opens, then its `searches_changed` broadcasts.
-  Clicks and × go over the voice channel (voice_channel_test.exs).
+  The session's web searches: the bar on the main screen (`#search-bar`) and
+  the list in Activity (`#searches`). Rows are read from the database when a
+  session opens, then on its `searches_changed` broadcasts. Tell me now and ×
+  go over the voice channel (voice_channel_test.exs).
   """
   use IexcatWeb.ConnCase
 
   import Phoenix.LiveViewTest
 
-  alias Iexcat.{Auth, Projects, Searches, Sessions}
+  alias Iexcat.{Auth, Projects, Searches, Sessions, Settings}
 
   @car "best-selling car"
   @train "fastest train"
@@ -22,66 +23,109 @@ defmodule IexcatWeb.SearchesListTest do
     %{conn: conn, project: project, sid: session.id}
   end
 
-  test "the list shows running, ready, failed and lost rows", %{conn: conn, sid: sid} do
+  test "Activity lists each search with its state and actions", %{conn: conn, sid: sid} do
     lost = Searches.start(sid, @bridge)
     :ok = Searches.lose_running(sid)
     running = Searches.start(sid, @car)
     ready = ready(sid, @train)
-    failed = sid |> Searches.start(@tower) |> Searches.finish({:error, "Tavily: out of credits."})
+    failed = failed(sid, @tower)
 
     {:ok, view, _html} = live(conn, ~p"/s/#{sid}")
 
-    assert has_element?(view, "#searches #search-#{running.id}.search.is-running")
-    assert has_element?(view, "#search-#{running.id}", "Searching: #{@car}…")
-    assert has_element?(view, "#search-#{ready.id}.is-ready", "Ready: #{@train}")
-    assert has_element?(view, "#search-#{failed.id}.is-failed", "Failed: #{@tower}")
-    assert has_element?(view, "#search-#{lost.id}.is-lost", "Cut off by a restart: #{@bridge}")
-    # Only a ready one waits for voice.
-    assert has_element?(view, "#search-#{ready.id} .search-hint", "turn on voice to hear it")
-    refute has_element?(view, "#search-#{failed.id} .search-hint")
-
     # Styled with list-style: none, a list needs its role for Safari to announce it.
-    assert has_element?(view, "ul#searches[role=list][aria-label='Web searches']")
+    assert has_element?(view, "#p-transcript ul#searches[role=list][aria-label='Web searches']")
 
-    # A running search can only be removed; a waiting one can be read out too.
-    refute has_element?(view, "#search-#{running.id} [data-read]")
-    refute has_element?(view, "#search-#{running.id}-read")
-
-    for %{id: id} <- [ready, failed, lost] do
-      assert has_element?(view, "button#search-#{id}-read.search-read[data-read][type=button]")
-      # The button's name says what it does, not only which search it is.
-      assert has_element?(view, "#search-#{id}-read .sr-only", "Read now:")
-    end
-
-    # Each × says which search it removes.
-    for {%{id: id}, query} <- [
-          {running, @car},
-          {ready, @train},
-          {failed, @tower},
-          {lost, @bridge}
+    for {search, state, waiting?} <- [
+          {running, "Searching", false},
+          {ready, "Ready", true},
+          {failed, "Failed", true},
+          {lost, "Failed", true}
         ] do
-      assert has_element?(view, "#search-#{id}[data-id='#{id}']")
-
-      assert has_element?(
-               view,
-               "button#search-#{id}-remove.search-x[data-cancel][type=button]" <>
-                 "[aria-label='Remove: #{query}']"
-             )
+      item = "#search-#{search.id}[data-id='#{search.id}']"
+      assert has_element?(view, "#{item} .search-query", search.query)
+      assert has_element?(view, "#{item} .search-state", state)
+      assert has_element?(view, "#{item} [data-cancel][aria-label='Remove: #{search.query}']")
+      # A running search can only be removed; a waiting one can be told too.
+      assert has_element?(view, "#{item} [data-read]", "Tell me now") == waiting?
     end
   end
 
-  test "it follows searches_changed", %{conn: conn, sid: sid} do
+  test "bar and list follow searches_changed", %{conn: conn, sid: sid} do
     {:ok, view, _html} = live(conn, ~p"/s/#{sid}")
+    refute has_element?(view, "#search-bar")
     refute has_element?(view, "#searches li")
 
     search = Searches.start(sid, @car)
     _ = :sys.get_state(view.pid)
-    assert has_element?(view, "#search-#{search.id}.is-running", "Searching: #{@car}…")
+    assert has_element?(view, "#search-bar #seg-#{search.id}.is-running")
+    assert line(view) == "Searching: #{@car}"
+    assert has_element?(view, "#search-#{search.id} .search-state", "Searching")
 
     Searches.finish(search, {:ok, %{provider: "tavily", digest: "d"}})
     _ = :sys.get_state(view.pid)
-    assert has_element?(view, "#search-#{search.id}.is-ready", "Ready: #{@car}")
-    refute has_element?(view, "#search-#{search.id}.is-running")
+    assert has_element?(view, "#seg-#{search.id}.is-ready")
+    refute has_element?(view, "#seg-#{search.id}.is-running")
+    assert has_element?(view, "#search-#{search.id} .search-state", "Ready")
+  end
+
+  test "the line counts several searches and says how to hear them", %{conn: conn, sid: sid} do
+    ready(sid, @train)
+    {:ok, view, _html} = live(conn, ~p"/s/#{sid}")
+    assert line(view) == "Ready: #{@train} · turn on voice to hear it"
+
+    failed(sid, @tower)
+    Searches.start(sid, @car)
+    Searches.start(sid, @bridge)
+    _ = :sys.get_state(view.pid)
+    assert line(view) == "2 searching, 1 ready, 1 failed · turn on voice to hear it"
+
+    ready(sid, "tallest building")
+    _ = :sys.get_state(view.pid)
+    assert line(view) == "2 searching, 2 ready, 1 failed · turn on voice to hear them"
+
+    send(view.pid, {:state, :listening})
+    assert line(view) == "2 searching, 2 ready, 1 failed"
+  end
+
+  test "the search being told is marked until the reply ends", %{conn: conn, sid: sid} do
+    told = ready(sid, @car)
+    {:ok, view, _html} = live(conn, ~p"/s/#{sid}")
+
+    for ended <- [:listening, :idle] do
+      broadcast(sid, {:state, :thinking})
+      broadcast(sid, {:telling, told.id})
+      assert has_element?(view, "#seg-#{told.id}.is-telling")
+      assert line(view) == @car
+      assert has_element?(view, "#search-#{told.id} .search-state", "Telling you")
+      refute has_element?(view, "#search-#{told.id} [data-read]")
+
+      broadcast(sid, {:state, :speaking})
+      assert has_element?(view, "#seg-#{told.id}.is-telling")
+
+      broadcast(sid, {:state, ended})
+      refute has_element?(view, ".is-telling")
+      assert has_element?(view, "#search-#{told.id} [data-read]")
+    end
+
+    ready(sid, @train)
+    Searches.start(sid, @tower)
+    broadcast(sid, {:telling, told.id})
+    assert line(view) == "#{@car} · 1 ready, 1 searching"
+  end
+
+  test "the bar opens Activity, and the right pane when it is closed", %{conn: conn, sid: sid} do
+    Searches.start(sid, @car)
+    :ok = Settings.toggle_panel("side")
+    {:ok, view, _html} = live(conn, ~p"/s/#{sid}")
+    assert has_element?(view, "#p-transcript[hidden]")
+
+    # The second click leaves the open pane open.
+    for _ <- 1..2 do
+      view |> element("#search-bar") |> render_click()
+      assert has_element?(view, "#tab-transcript[aria-selected=true]", "Activity")
+      refute has_element?(view, "#p-transcript[hidden]")
+      assert has_element?(view, "#pane-toggle[aria-expanded=true]")
+    end
   end
 
   test "delivered and cancelled rows leave the list", %{conn: conn, sid: sid} do
@@ -103,22 +147,7 @@ defmodule IexcatWeb.SearchesListTest do
     Searches.cancel(running)
     _ = :sys.get_state(view.pid)
     refute has_element?(view, "#searches li")
-  end
-
-  test "the hint shows only while voice is off", %{conn: conn, sid: sid} do
-    %{id: id} = ready(sid, @car)
-    {:ok, view, _html} = live(conn, ~p"/s/#{sid}")
-    assert has_element?(view, "#searches.voice-off #search-#{id} .search-hint")
-    # Only the query is line-clamped, so a long one can't cut the hint off.
-    assert has_element?(view, "#search-#{id} .search-text", "Ready: #{@car}")
-    refute has_element?(view, "#search-#{id} .search-text .search-hint")
-
-    send(view.pid, {:state, :listening})
-    refute has_element?(view, "#searches.voice-off")
-    assert has_element?(view, "#searches #search-#{id}")
-
-    send(view.pid, {:state, :idle})
-    assert has_element?(view, "#searches.voice-off")
+    refute has_element?(view, "#search-bar")
   end
 
   test "another session shows its own searches", %{conn: conn, project: project, sid: sid} do
@@ -169,6 +198,22 @@ defmodule IexcatWeb.SearchesListTest do
     sid
     |> Searches.start(query)
     |> Searches.finish({:ok, %{provider: "tavily", digest: "About #{query}."}})
+  end
+
+  defp failed(sid, query),
+    do: sid |> Searches.start(query) |> Searches.finish({:error, "Tavily: out of credits."})
+
+  defp broadcast(sid, message),
+    do: Phoenix.PubSub.broadcast(Iexcat.PubSub, "session:#{sid}", message)
+
+  defp line(view) do
+    view
+    |> element("#search-line")
+    |> render()
+    |> LazyHTML.from_fragment()
+    |> LazyHTML.text()
+    |> String.split()
+    |> Enum.join(" ")
   end
 
   defp ids(document) do

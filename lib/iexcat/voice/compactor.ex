@@ -15,7 +15,7 @@ defmodule Iexcat.Voice.Compactor do
   another row. It runs only the tools it offered.
   """
 
-  alias Iexcat.{Brain, ProviderError, Sessions}
+  alias Iexcat.{Brain, ProviderError, Sessions, Settings}
   alias Iexcat.Brain.Request
   alias Iexcat.Voice.{Prompt, Tools}
 
@@ -51,7 +51,7 @@ defmodule Iexcat.Voice.Compactor do
         system: memory["compact_prompt"],
         messages: [%{role: :user, content: input(session.summary, to_compact)}],
         tools: if(memory["enabled"], do: [Tools.save_memory()], else: []),
-        effort: settings["brain"]["effort"]
+        effort: Settings.brain(settings)["effort"]
       }
 
       with {:ok, summary} <- summarize(brain_config, request, project, @max_rounds) do

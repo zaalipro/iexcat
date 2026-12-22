@@ -59,6 +59,10 @@ defmodule Iexcat.Voice.SessionDeliveryTest do
     assert_receive {:session_event, {:state, :thinking}}, 5_000
     assert_receive {:brain_request, 2, body}, 5_000
     assert_reads_out(body, @car)
+    # Pages learn which search it is right after the state.
+    assert {:messages, messages} = Process.info(self(), :messages)
+    told = Enum.find_index(messages, &(&1 == {:telling, id}))
+    assert Enum.at(messages, told - 1) == {:state, :thinking}
     # The date comes ahead of the results, so the untrusted web content ends
     # the message.
     assert String.ends_with?(
@@ -72,6 +76,9 @@ defmodule Iexcat.Voice.SessionDeliveryTest do
 
     answer_and_end(pid, 2, @toyota)
     play(pid)
+    # And again once it is spoken.
+    assert_receive {:telling, ^id}
+    assert_receive {:telling, ^id}
     assert %Search{status: "delivered"} = Searches.get(sid, id)
 
     assert [%{content: @looking, web: false}, %{content: @toyota, web: true}] =
@@ -471,7 +478,7 @@ defmodule Iexcat.Voice.SessionDeliveryTest do
     assert_receive {:session_event, {:state, :chatting}}
     assert_receive {:brain_request, 1, body}, 5_000
     assert_reads_out(body, @car)
-    assert system(body) =~ "Reply in clear, concise text."
+    assert system(body) =~ "Reply in clear text."
     answer_and_end(pid, 1, @toyota)
 
     assert_receive {:session_event, {:state, :idle}}

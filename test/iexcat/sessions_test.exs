@@ -1,7 +1,7 @@
 defmodule Iexcat.SessionsTest do
   use Iexcat.DataCase
 
-  alias Iexcat.{Projects, Searches, Sessions}
+  alias Iexcat.{Projects, Searches, Sessions, Settings}
   alias Iexcat.Voice.SessionServer
 
   setup do
@@ -168,5 +168,81 @@ defmodule Iexcat.SessionsTest do
     assert hd(active).content == "message 6"
     assert List.last(active).content == "message 26"
     assert Sessions.get_session!(session.id).summary == "We talked about hooks."
+  end
+
+  describe "a conversation's choices" do
+    setup %{project: project} do
+      {:ok, session} = Sessions.create_session(project.id)
+      {:ok, other} = Settings.add_brain()
+      %{session: session, sid: session.id, other: other}
+    end
+
+    defp choices(sid), do: Sessions.get_session!(sid).choices
+
+    test "each field is saved, every page is told and the order stays",
+         %{session: session, sid: sid, other: other} do
+      assert choices(sid) == %{}
+      Phoenix.PubSub.subscribe(Iexcat.PubSub, "workspace")
+
+      assert Sessions.choose(sid, "model", "own") == :ok
+      assert_receive {:workspace_changed}
+      assert Sessions.choose(sid, "effort", "xhigh") == :ok
+      own = %{"id" => "brain", "model" => "own", "effort" => "xhigh"}
+      assert choices(sid) == %{"brain" => own}
+
+      assert Sessions.choose(sid, "effort", "") == :ok
+      assert choices(sid) == %{"brain" => %{own | "effort" => nil}}
+
+      # Another provider brings its own model and effort.
+      assert Sessions.choose(sid, "provider", other) == :ok
+      assert choices(sid) == %{"brain" => %{"id" => other}}
+      assert Sessions.choose(sid, "effort", "low") == :ok
+      assert choices(sid) == %{"brain" => %{"id" => other, "effort" => "low"}}
+
+      sarah = %{"voice_id" => "v1", "voice_name" => "Sarah"}
+      assert Sessions.choose(sid, "length", "long") == :ok
+      assert Sessions.choose(sid, "voice", sarah) == :ok
+      assert %{"answers" => %{"length" => "long"}, "mouth" => ^sarah} = choices(sid)
+      assert Sessions.choose(sid, "voice", %{"groq_voice" => "troy"}) == :ok
+      assert choices(sid)["mouth"] == %{"groq_voice" => "troy"}
+      assert Sessions.get_session!(sid).updated_at == session.updated_at
+
+      assert Sessions.clear_choices(sid) == :ok
+      assert choices(sid) == %{}
+    end
+
+    test "notes the Brain that refused tools, beside the choices", %{sid: sid} do
+      :ok = Sessions.choose(sid, "length", "long")
+      brain = %{"id" => "brain", "model" => "own", "effort" => "low"}
+      assert Sessions.refuse_tools(sid, Map.put(brain, "other", 1)) == :ok
+      assert choices(sid) == %{"answers" => %{"length" => "long"}, "no_tools" => brain}
+    end
+
+    test "a choice of a removed provider isn't added to", %{sid: sid, other: other} do
+      :ok = Sessions.choose(sid, "provider", other)
+      :ok = Sessions.choose(sid, "model", "own")
+      :ok = Settings.delete_brain(other)
+      :ok = Sessions.choose(sid, "effort", "low")
+      assert choices(sid) == %{"brain" => %{"id" => "brain", "effort" => "low"}}
+    end
+
+    test "anything else is refused", %{sid: sid} do
+      Phoenix.PubSub.subscribe(Iexcat.PubSub, "workspace")
+
+      for {field, value} <- [
+            {"provider", "brain_gone"},
+            {"model", "  "},
+            {"model", nil},
+            {"effort", "huge"},
+            {"length", "endless"},
+            {"voice", "v1"},
+            {"voice", %{"voice_id" => "v1"}},
+            {"title", "x"}
+          ],
+          do: assert(Sessions.choose(sid, field, value) == {:error, :invalid})
+
+      assert choices(sid) == %{}
+      refute_received {:workspace_changed}
+    end
   end
 end
