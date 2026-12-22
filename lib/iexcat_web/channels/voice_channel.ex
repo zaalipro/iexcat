@@ -6,8 +6,9 @@ defmodule IexcatWeb.VoiceChannel do
   `start`, `ptt_start`, `pause`, `turn_start`, binary `audio` (16 kHz
   PCM16LE), `turn_end`, `interrupt` and `played` (`%{"turn", "idx"}`). From
   the main screen's list of web searches, `read_search` reads one out now
-  and `cancel_search` removes one (`%{"id" => search_id}`, an integer).
-  `text`, `read_search` and `cancel_search` reply `:ok` or
+  and `cancel_search` removes one (`%{"id" => search_id}`, an integer). From
+  Activity, `replay` speaks a saved answer again (`%{"id" => message_id}`).
+  `text`, `read_search`, `cancel_search` and `replay` reply `:ok` or
   `{:error, %{reason: text}}`.
 
   Server pushes: `state`, `caption` (`role`, `text`, `final`),
@@ -31,11 +32,11 @@ defmodule IexcatWeb.VoiceChannel do
     "interrupt" => :interrupt
   }
 
-  # A search id the session may look up: SQLite's integer range. The
+  # An id the session may look up: SQLite's integer range. The
   # database can't take a bigger one, so it would crash the lookup.
-  @max_search_id 9_223_372_036_854_775_807
+  @max_id 9_223_372_036_854_775_807
 
-  defguardp is_search_id(id) when is_integer(id) and id in 1..@max_search_id
+  defguardp is_id(id) when is_integer(id) and id in 1..@max_id
 
   @impl true
   def join("voice:" <> id, _payload, socket) do
@@ -60,13 +61,16 @@ defmodule IexcatWeb.VoiceChannel do
   def handle_in("text", %{"text" => text} = params, socket) when is_binary(text),
     do: call(socket, &SessionServer.text(&1, text, params["audio_response"] == true))
 
-  def handle_in("read_search", %{"id" => id}, socket) when is_search_id(id),
+  def handle_in("read_search", %{"id" => id}, socket) when is_id(id),
     do: call(socket, &SessionServer.read_search(&1, id))
 
-  def handle_in("cancel_search", %{"id" => id}, socket) when is_search_id(id),
+  def handle_in("cancel_search", %{"id" => id}, socket) when is_id(id),
     do: call(socket, &SessionServer.cancel_search(&1, id))
 
-  def handle_in(event, _payload, socket) when event in ["read_search", "cancel_search"],
+  def handle_in("replay", %{"id" => id}, socket) when is_id(id),
+    do: call(socket, &SessionServer.replay(&1, id))
+
+  def handle_in(event, _payload, socket) when event in ["read_search", "cancel_search", "replay"],
     do: {:reply, {:error, %{reason: "Bad request."}}, socket}
 
   def handle_in("audio", {:binary, pcm}, socket), do: forward(socket, {:audio, pcm})

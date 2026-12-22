@@ -104,6 +104,9 @@ defmodule Iexcat.Brain.Anthropic do
     |> Enum.reverse()
   end
 
+  defp message(%{role: :user, content: parts}) when is_list(parts),
+    do: %{role: "user", content: Enum.map(parts, &part/1)}
+
   defp message(%{role: :user, content: content}), do: %{role: "user", content: text(content)}
 
   defp message(%{role: :assistant} = msg) do
@@ -118,6 +121,14 @@ defmodule Iexcat.Brain.Anthropic do
   defp message(%{role: :tool} = msg) do
     result = %{type: "tool_result", tool_use_id: msg.tool_call_id, content: msg.content}
     %{role: "user", content: [result]}
+  end
+
+  defp part(%{type: :text, text: text}), do: %{type: "text", text: text}
+
+  # Anthropic has no video input; Meta's endpoint of this format does.
+  defp part(%{type: type, media_type: media_type, data: data}) do
+    type = if type == :pdf, do: "document", else: Atom.to_string(type)
+    %{type: type, source: %{type: "base64", media_type: media_type, data: data}}
   end
 
   defp text(content) when content in [nil, ""], do: []

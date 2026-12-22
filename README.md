@@ -45,13 +45,24 @@ Under **Settings → Brain**, **Add provider** adds another endpoint with its ow
 
 **Settings → Answers** sets how long replies are: Short, Medium or Long. Asking for a longer or shorter answer still works at any setting.
 
+## Attached files
+
+The Brain model has to take the kind of file you attach. Most vision models take images, and few take videos or PDFs. A text file goes to any model, as text, up to 60,000 characters. If a model refuses a file, iexcat asks it again without the file, tells you why, and doesn't send it to that model again. Pick another model in the menu and it gets the file.
+
+Files are sent again with your next five messages, so you can ask more about them. One request carries the newest 10 files and at most 35 MB in all, counting those of earlier messages. Of any other file the model only sees the name: attach it again to go back to it. Pictures larger than 2,048 pixels are made smaller in the browser first.
+
+Files are kept in the database with their conversation, count towards your backups, and are deleted with it. Only a signed-in browser can open them.
+
 ## Conversation controls
 
 - Type a message and press **Enter** to send or **Shift+Enter** for a new line. Chat and voice share one conversation. With voice off, only the Brain is needed and replies are silent. With voice on, replies are spoken.
+- **Attach files** with the paperclip, by pasting a screenshot, or by dropping them anywhere on the page. They wait above the text field and go with your next message, typed or spoken. A message takes up to 10 files, each up to 35 MB: images, videos (MP4, MOV, WebM), PDFs and text files. See [Attached files](#attached-files) for what your model needs.
 - Click **Play** or press **Alt+V** (**Option+V** on Mac) to start continuous listening. Click **Stop** or press the same shortcut again to stop. With voice off, hold **Space** for one turn and release to send it. Change or disable either shortcut under **Settings → Voice shortcuts**. Shortcuts work on the conversation screen, not while typing.
 - Open the **menu** beside Play to choose the provider, model, thinking effort, answer length and, under **Advanced**, the voice. These apply to the open conversation only, from the next reply; **Use defaults** goes back to Settings. New conversations start from Settings.
 - The same menu has the microphone and speaker of this device. Allow microphone access to reveal device names. If your browser can’t route playback, choose the output in your system sound settings.
+- **Text size** in the same menu, and under **Settings → Look**, makes the conversation's text smaller or larger.
 - Use the two arrows beside the session title to collapse or reopen each desktop sidebar. Both positions are saved on the server.
+- Drag a sidebar's inner edge to resize it, or the line above the text at the bottom of **Activity**. Double-click an edge for its usual size, or focus it and use the arrow keys. This browser remembers the sizes.
 - Right-click a project or session in the left sidebar to open its menu. On a phone, press and hold it in the projects sheet instead. From the keyboard, press **Shift+F10** or the **Menu** key. The menu has **Rename**, **Pin** or **Unpin**, and **Delete**; a project's menu also has **New session**. Double-clicking the name in the desktop sidebar also renames it. **Delete** asks for a second click first. Deleting a project also deletes its sessions and its folder, with its `AGENTS.md` and `MEMORY.md`.
 
 ## Web search
@@ -77,8 +88,8 @@ Answers come one at a time, in the order the searches finished, and each starts 
 - **In continuous voice**, an answer is read out at a quiet moment: nobody is speaking, no reply is running, and nothing has happened for about 1.5 seconds. It never cuts in on you or on another answer, and your own turn comes first.
 - **After push-to-talk**, waiting answers are read out right after your next push-to-talk reply, while the speaker is still open. Pressing the push-to-talk key during one of them stops it and starts a new turn.
 - **While voice is off**, results wait.
-- **A glowing bar below the orb** weaves in a strand for each search that is running or waiting. A running one grows by time, not by real progress, which search providers don't report. Click the bar to see what each search is doing; click again to fold it away.
-- **Activity** in the right sidebar has the same searches on top and one line below for each thing said, searched or saved. Click a line, or move with the arrow keys, to read all of it at the bottom of the tab.
+- **A glowing bar below the orb** weaves in a strand for each search that is running or waiting. A running one grows by time, not by real progress, which search providers don't report. Click the bar to see what each search is doing, and a search to read what it found; click the bar again to fold it away.
+- **Activity** in the right sidebar has the same searches on top and one line below for each thing said, searched or saved. Click a line, or move with the arrow keys, to read all of it at the bottom of the tab. There, the play button says a saved answer again, using your voice provider but not the Brain, and **−** and **+** change the size of the text.
 - **Tell me now** gives you a waiting result at once: as text with voice off, spoken in continuous voice.
 - **×** removes a search: a running one is cancelled, and a waiting one is dropped, even while it is being read out.
 - **Stopping an answer** works like stopping any reply: talk over it, tap the orb or click **Stop**. Any stop pauses the remaining results until your next message, spoken or typed. An answer counts as heard once your browser has finished playing its first sentence, or once you stop it after its audio has started arriving. One that wasn't heard, because it failed or the connection dropped, goes back to the front of the queue, and the results pause in the same way.
@@ -117,7 +128,7 @@ docker compose stop app
 docker compose run --rm app bin/iexcat eval 'Iexcat.Release.rollback(Iexcat.Repo, 20261221061856)'
 ```
 
-Then run the installer with the older `--image`. This loses the searches, the notices that brought their answers and the conversations' records of the search tool calls. The rest of the conversations stays.
+Then run the installer with the older `--image`. This loses the searches, the notices that brought their answers, the conversations' records of the search tool calls, all attached files and each conversation's own menu choices, so copy `data/iexcat.db` first if they matter. The rest of the conversations stays. To go back only to an image from before attached files, undo nothing: it leaves them alone.
 
 ## Where things live
 

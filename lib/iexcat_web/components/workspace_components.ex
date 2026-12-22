@@ -294,6 +294,8 @@ defmodule IexcatWeb.WorkspaceComponents do
   attr :transcript, :list, required: true
   attr :searches, :list, required: true
   attr :telling, :any, required: true
+  attr :replaying, :any, required: true
+  attr :saying, :list, required: true
   attr :filter, :atom, required: true
   attr :reading, :string, required: true
   attr :utc_offset, :integer, required: true
@@ -360,6 +362,8 @@ defmodule IexcatWeb.WorkspaceComponents do
           summary={@session.summary}
           searches={@searches}
           telling={@telling}
+          replaying={@replaying}
+          saying={@saying}
           filter={@filter}
           reading={@reading}
           utc_offset={@utc_offset}

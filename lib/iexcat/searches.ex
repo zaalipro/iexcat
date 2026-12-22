@@ -141,6 +141,15 @@ defmodule Iexcat.Searches do
         do: %{title: if(title == "", do: site, else: title), url: url, site: site}
   end
 
+  @doc "The provider's own answer in a digest, or nil."
+  @spec answer(String.t() | nil) :: String.t() | nil
+  def answer(digest) do
+    case Regex.run(~r/\AAnswer: (.+)$/m, digest || "") do
+      [_, answer] -> answer
+      nil -> nil
+    end
+  end
+
   @doc "Whether a digest says that nothing was found."
   @spec empty?(String.t() | nil) :: boolean()
   def empty?(digest), do: digest == "No results."

@@ -36,7 +36,7 @@ defmodule IexcatWeb.ActivityTest do
                {"msg-9", :notes, :saved, "Notes updated", "Notes updated"},
                {"msg-10", :failed, :saved, "Notes not updated", "Notes not updated"},
                {"msg-11", :answer, :talk, "Answered", "The RAV4."},
-               {"msg-12", :answer, :talk, "You stopped this answer", "It sold"}
+               {"msg-12", :answer, :talk, "Stopped", "It sold"}
              ]
   end
 

@@ -157,7 +157,17 @@ defmodule IexcatWeb.SearchesListTest do
       assert has_element?(view, "#{row} [data-read]") == (status != "running")
     end
 
+    # A row unfolds what was found, or why nothing was.
+    assert has_element?(view, "#progress-#{ready.id} .search-open[phx-click*=toggle_class]")
+    assert has_element?(view, "#more-#{ready.id} a[href='https://b.example/2']", "Two")
+    assert has_element?(view, "#more-#{failed.id}", "Tavily: out of credits.")
+
+    # While it is read out, that is what was said so far, the last sentence lit.
     broadcast(sid, {:telling, ready.id})
+    broadcast(sid, {:caption, :assistant, "It is fast.", true})
+    broadcast(sid, {:caption, :assistant, "Very fast.", true})
+    assert has_element?(view, "#more-#{ready.id} .told", ~r/It is fast\.\s+Very fast\./)
+    assert has_element?(view, "#more-#{ready.id} .told .now", "Very fast.")
     row = "#progress-#{ready.id}[data-status=telling]"
     assert has_element?(view, "#{row} .search-detail", "Reading it out now")
     refute has_element?(view, "#{row} [data-read]")

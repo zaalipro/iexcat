@@ -416,6 +416,68 @@ defmodule IexcatWeb.CoreComponents do
     """
   end
 
+  @doc "Buttons that make the conversation's text smaller or larger, for the menu and Settings."
+  attr :id, :string, required: true
+  attr :size, :integer, required: true, doc: "in percent"
+
+  def text_size(assigns) do
+    sizes = Iexcat.Settings.text_sizes()
+    assigns = assign(assigns, smallest: hd(sizes), largest: List.last(sizes))
+
+    ~H"""
+    <div class="stepper" id={@id} role="group" aria-label="Text size">
+      <%!-- Never `disabled`: the focus would be lost, and the next Space would talk. --%>
+      <button
+        type="button"
+        phx-click="text_size"
+        phx-value-by="-1"
+        aria-disabled={to_string(@size == @smallest)}
+        aria-label="Smaller text"
+        title="Smaller text"
+      >
+        <.icon name="hero-minus" class="size-4" />
+      </button>
+      <output aria-live="polite">{@size}%</output>
+      <button
+        type="button"
+        phx-click="text_size"
+        phx-value-by="1"
+        aria-disabled={to_string(@size == @largest)}
+        aria-label="Larger text"
+        title="Larger text"
+      >
+        <.icon name="hero-plus" class="size-4" />
+      </button>
+    </div>
+    """
+  end
+
+  @doc """
+  The edge to drag to resize the panel with the DOM id `panel`. The browser
+  does it and remembers the size (assets/js/sizes.js).
+  """
+  attr :id, :string, required: true
+  attr :panel, :string, required: true
+  attr :label, :string, required: true
+
+  def resize_handle(assigns) do
+    ~H"""
+    <div
+      id={@id}
+      class="resize"
+      data-resize={@panel}
+      phx-update="ignore"
+      role="separator"
+      tabindex="0"
+      aria-orientation={if @panel == "reader", do: "horizontal", else: "vertical"}
+      aria-controls={@panel}
+      aria-label={@label}
+      title="Drag to resize, double-click to reset"
+    >
+    </div>
+    """
+  end
+
   @doc """
   Renders a [Heroicon](https://heroicons.com).
 

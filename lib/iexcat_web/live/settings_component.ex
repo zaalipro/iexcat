@@ -2300,6 +2300,12 @@ defmodule IexcatWeb.SettingsComponent do
           <div class="st-h">
             <h3>Look</h3>
           </div>
+          <div class="f text-size">
+            <div>
+              Text size<small>What you and iexcat say, on the main screen. Also in the menu.</small>
+            </div>
+            <.text_size id="look-text-size" size={@look["text_size"]} />
+          </div>
           <.toggle
             id="look-playful"
             name="s[look][playful]"

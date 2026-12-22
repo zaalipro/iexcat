@@ -9,13 +9,16 @@ defmodule IexcatWeb.Activity do
   - `activity/1`, the Activity tab: the same searches, then one line for each
     thing said or done (`entries/2`), and a reader below with the full text of
     the chosen line. The `Activity` hook (assets/js/activity.js) adds the
-    arrow keys and Copy.
+    arrow keys and Copy, and assets/js/sizes.js the reader's height and the
+    size of its text.
 
-  Tell me now and × go to the session over the voice channel: the `Voice`
-  hook finds them by `data-read` and `data-cancel`, and the search by the
-  `data-id` around them.
+  Tell me now, × and the reader's play button go to the session over the
+  voice channel: the `Voice` hook finds them by `data-read`, `data-cancel`
+  and `data-replay`, and a search by the `data-id` around them.
   """
   use IexcatWeb, :html
+
+  import IexcatWeb.AttachmentComponents, only: [attached: 1]
 
   alias Iexcat.Searches
   alias Phoenix.LiveView.JS
@@ -31,6 +34,7 @@ defmodule IexcatWeb.Activity do
 
   attr :searches, :list, required: true, doc: "from AppLive.searches/1"
   attr :telling, :any, required: true, doc: "the id of the search being read out, or nil"
+  attr :told, :list, required: true, doc: "what was said of that answer so far, by sentence"
   attr :voice_off, :boolean, required: true
 
   def search_progress(assigns) do
@@ -62,6 +66,9 @@ defmodule IexcatWeb.Activity do
             <span>{@text}</span>
             <span :if={@more}>{" · " <> @more}</span>
           </span>
+          <span class="search-title">
+            {if length(@searches) == 1, do: "Web search", else: "#{length(@searches)} web searches"}
+          </span>
           <.icon name="hero-chevron-down" class="size-4" />
         </span>
       </button>
@@ -74,15 +81,57 @@ defmodule IexcatWeb.Activity do
             data-status={status(s, @telling)}
             data-age={DateTime.diff(DateTime.utc_now(), s.inserted_at)}
           >
-            <p class="search-query">{s.query}</p>
+            <button
+              type="button"
+              class="search-open"
+              aria-expanded="false"
+              aria-controls={"more-#{s.id}"}
+              title="Show the full text"
+              phx-click={
+                JS.toggle_class("more", to: "#progress-#{s.id}")
+                |> JS.toggle_attribute({"aria-expanded", "true", "false"})
+              }
+            >
+              <span class="search-query">{s.query}</span>
+              <span class="search-sub">
+                <span class="search-detail">{search_detail(s, @telling)}</span>
+                <.icon name="hero-chevron-down" class="size-3" />
+              </span>
+            </button>
             <.search_actions search={s} telling={@telling} />
-            <p class="search-detail">{search_detail(s, @telling)}</p>
+            <div class="search-more" id={"more-#{s.id}"}>
+              <div>
+                <.search_text search={s} status={status(s, @telling)} told={@told} />
+              </div>
+            </div>
             <span class="strand"></span>
           </li>
         </ul>
       </div>
       <canvas id="strands" phx-update="ignore" aria-hidden="true"></canvas>
     </div>
+    """
+  end
+
+  attr :search, :map, required: true
+  attr :status, :string, required: true
+  attr :told, :list, default: []
+
+  # All there is to read of a search: the answer as it is being said, with the
+  # current sentence lit, or what was found.
+  defp search_text(assigns) do
+    ~H"""
+    <div :if={@status == "telling" and @told != []} class="told">
+      <p class="search-text">
+        <span :for={{said, n} <- Enum.with_index(@told, 1)} class={[n == length(@told) && "now"]}>
+          {said}
+        </span>
+      </p>
+    </div>
+    <p :if={@status == "running"} class="reader-note">The pages it finds will show here.</p>
+    <p :if={@status == "ready" and @search.answer} class="search-text">{@search.answer}</p>
+    <p :if={@search.error} class="reader-note">{@search.error}</p>
+    <.pages pages={@search.pages} />
     """
   end
 
@@ -174,13 +223,15 @@ defmodule IexcatWeb.Activity do
   attr :summary, :string, required: true
   attr :searches, :list, required: true
   attr :telling, :any, required: true
+  attr :replaying, :any, required: true, doc: "the id of the answer being said again, or nil"
+  attr :saying, :list, required: true, doc: "the answer being spoken or written, by sentence"
   attr :filter, :atom, required: true
   attr :reading, :string, required: true, doc: "the chosen line's id; nil follows the newest"
   attr :utc_offset, :integer, required: true, doc: "of the browser, in minutes"
   attr :today, Date, required: true, doc: "from today/1"
 
   def activity(assigns) do
-    entries = entries(assigns.transcript, assigns.summary)
+    entries = assigns.transcript |> entries(assigns.summary) |> with_live(assigns.saying)
     shown = Enum.filter(entries, &(assigns.filter in [:all, &1.group]))
     newest = List.last(shown)
     search = Enum.find(assigns.searches, &(assigns.reading == "search-#{&1.id}"))
@@ -255,6 +306,7 @@ defmodule IexcatWeb.Activity do
           >
             <.mark kind={e.kind} />
             <span class="sr-only">{e.label}: </span><span class="one-line">{e.line}</span>
+            <.icon :if={e.files != []} name="hero-paper-clip" class="size-4" />
           </div>
         <% end %>
       </div>
@@ -264,6 +316,7 @@ defmodule IexcatWeb.Activity do
       entry={@entry}
       search={@search}
       telling={@telling}
+      replaying={@replaying}
       utc_offset={@utc_offset}
       first={@entry != nil and @entry.id == @oldest.id}
       last={@entry != nil and @entry.id == @newest.id}
@@ -279,6 +332,7 @@ defmodule IexcatWeb.Activity do
   attr :entry, :any, required: true
   attr :search, :any, required: true
   attr :telling, :any, required: true
+  attr :replaying, :any, required: true
   attr :utc_offset, :integer, required: true
   attr :first, :boolean, required: true
   attr :last, :boolean, required: true
@@ -290,14 +344,16 @@ defmodule IexcatWeb.Activity do
 
     ~H"""
     <section class="reader" id="reader" aria-label="Reader">
+      <.resize_handle id="reader-resize" panel="reader" label="Reader height" />
       <header>
-        <span class="reader-title"><.mark kind={@status} />{@title}</span>
+        <span class="reader-title">
+          <.mark kind={@status} /><span class="one-line">{@title}</span>
+        </span>
+        <.reader_text_size />
       </header>
       <div class="reader-body" id={"reader-search-#{@search.id}"}>
         <p class="reader-text">{@search.query}</p>
-        <p :if={@status == "running"} class="reader-note">The pages it finds will show here.</p>
-        <p :if={@search.error} class="reader-note">{@search.error}</p>
-        <.pages pages={@search.pages} />
+        <.search_text search={@search} status={@status} />
       </div>
     </section>
     """
@@ -306,15 +362,32 @@ defmodule IexcatWeb.Activity do
   defp reader(assigns) do
     ~H"""
     <section class="reader" id="reader" aria-label="Reader">
+      <.resize_handle id="reader-resize" panel="reader" label="Reader height" />
       <header>
         <%!-- The buttons keep the focus, or the next Space would be
         push-to-talk. So they are never `disabled`, and the mark isn't next to
         them: LiveView replaces what follows a component that changed. --%>
         <span class="reader-title">
-          <.mark kind={@entry.kind} />{reading_title(@entry, @utc_offset)}
+          <.mark kind={@entry.kind} />
+          <span class="one-line">{reading_title(@entry, @utc_offset)}</span>
         </span>
         <button
+          :if={id = answer_id(@entry)}
           type="button"
+          id="reader-replay"
+          class="reader-replay"
+          data-replay={id}
+          aria-pressed={to_string(@replaying == id)}
+          aria-label="Say this answer again"
+          title={if @replaying == id, do: "Stop", else: "Say it again"}
+        >
+          <.icon name="hero-play-solid" class="size-3 i-play" />
+          <.icon name="hero-stop-solid" class="size-3 i-stop" />
+        </button>
+        <.reader_text_size />
+        <button
+          type="button"
+          id="reader-previous"
           data-step="-1"
           aria-disabled={to_string(@first)}
           aria-label="Previous"
@@ -324,6 +397,7 @@ defmodule IexcatWeb.Activity do
         </button>
         <button
           type="button"
+          id="reader-next"
           data-step="1"
           aria-disabled={to_string(@last)}
           aria-label="Next"
@@ -333,6 +407,7 @@ defmodule IexcatWeb.Activity do
         </button>
       </header>
       <div class="reader-body" id={"reader-#{@entry.id}"}>
+        <.attached files={@entry.files} />
         <p class="reader-text">{@entry.text}</p>
         <p :if={@entry.note} class="reader-note">{@entry.note}</p>
         <.pages :if={@entry.kind == :search} pages={Searches.pages(@entry.digest)} />
@@ -344,7 +419,29 @@ defmodule IexcatWeb.Activity do
     """
   end
 
+  defp reader_text_size(assigns) do
+    ~H"""
+    <button
+      :for={
+        {by, icon, label} <- [{-1, "hero-minus", "Smaller text"}, {1, "hero-plus", "Larger text"}]
+      }
+      type="button"
+      id={"reader-text-#{if by < 0, do: "smaller", else: "larger"}"}
+      data-reader-text={by}
+      aria-label={label}
+      title={label}
+    >
+      <.icon name={icon} class="size-4" />
+    </button>
+    """
+  end
+
+  # The message to say again: an answer that is saved.
+  defp answer_id(%{kind: :answer, id: "msg-" <> id}) when id != "live", do: String.to_integer(id)
+  defp answer_id(_entry), do: nil
+
   defp reading_title(%{kind: :summary, label: label}, _utc_offset), do: label
+  defp reading_title(%{id: "msg-live", label: label}, _utc_offset), do: label
 
   defp reading_title(%{label: label, at: at}, utc_offset),
     do: "#{label} at #{time(at, utc_offset)}"
@@ -433,7 +530,8 @@ defmodule IexcatWeb.Activity do
   - `:kind`, which picks the marker, and `:group`, the filter that shows it
   - `:line`, the start of it, shown on a single line, and `:text`, the full text
   - `:label`, what it is ("You said"), and `:at`, when
-  - `:note`, a sentence under the text, or nil, and `:digest`, a search's results
+  - `:note`, a sentence under the text, or nil, `:digest`, a search's results,
+    and `:files`, what the user attached
 
   Compacted messages come first, then the summary that replaced them, then the
   rest. A search is one entry, once it was read out; the call that started it
@@ -459,6 +557,18 @@ defmodule IexcatWeb.Activity do
     Enum.flat_map(compacted, &row/1) ++ marker ++ Enum.flat_map(active, &row/1)
   end
 
+  # The answer still being spoken or written comes last. What was heard of it
+  # is a row of its own already, which it stands in for.
+  defp with_live(entries, []), do: entries
+
+  defp with_live(entries, saying) do
+    text = Enum.join(saying, " ")
+    turn = Enum.reverse(entries) |> Enum.take_while(&(&1.kind not in [:you, :search]))
+    heard = Enum.find(turn, &(&1.kind == :answer and String.starts_with?(text, &1.text)))
+    now = %{id: "live", inserted_at: DateTime.utc_now()}
+    List.delete(entries, heard) ++ [entry(:answer, :talk, "Answering now", text, now)]
+  end
+
   defp entry(kind, group, label, text, message, opts \\ []) do
     %{
       id: "msg-#{message.id}",
@@ -469,6 +579,7 @@ defmodule IexcatWeb.Activity do
       text: text,
       note: opts[:note],
       digest: opts[:digest],
+      files: opts[:files] || [],
       at: message.inserted_at
     }
   end
@@ -503,11 +614,16 @@ defmodule IexcatWeb.Activity do
     end
   end
 
+  defp row(%{role: "user", attachments: [_ | _] = files} = m) do
+    line = if m.content in [nil, ""], do: Enum.map_join(files, ", ", & &1.name)
+    [entry(:you, :talk, "You said", m.content || "", m, line: line, files: files)]
+  end
+
   defp row(%{role: role, content: content} = m) when role in ["user", "assistant"] do
     cond do
       not is_binary(content) or String.trim(content) == "" -> []
       role == "user" -> [entry(:you, :talk, "You said", content, m)]
-      m.interrupted -> [entry(:answer, :talk, "You stopped this answer", content, m)]
+      m.interrupted -> [entry(:answer, :talk, "Stopped", content, m)]
       true -> [entry(:answer, :talk, "Answered", content, m)]
     end
   end

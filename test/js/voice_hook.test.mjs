@@ -27,6 +27,7 @@ function voice(state) {
     socket: {},
     channel: {push: (event, payload) => { pushes.push([event, payload]); return reply }},
     note(text) { notes.push(text) },
+    el: {querySelector: () => null},
     ...state,
   })
   return {hook, pushes, notes}
@@ -55,6 +56,122 @@ test("a result is asked for with voice off, and once voice runs", () => {
     hook.searchAction("read_search", "3")
     assert.deepEqual(pushes, [["read_search", {id: 3}]])
   }
+})
+
+const playButton = pressed => ({dataset: {replay: "7"}, getAttribute: () => String(pressed)})
+
+test("an answer is said again on the open audio, or not while voice starts", async () => {
+  const on = voice({mode: "continuous", started: true})
+  await on.hook.replay(playButton(false))
+  assert.deepEqual(on.pushes, [["replay", {id: 7}]])
+
+  const starting = voice({mode: "continuous", started: false})
+  await starting.hook.replay(playButton(false))
+  assert.deepEqual(starting.pushes, [])
+  assert.deepEqual(starting.notes, ["Finish starting voice mode before playing an answer."])
+})
+
+test("with voice off an answer waits for the speaker, without the microphone", async () => {
+  let routed
+  const audio = {route: new Promise(resolve => { routed = resolve })}
+  const off = {
+    mode: null, currentSession: "1",
+    openAudio(mode) { Object.assign(this, {audio, mode, started: false}); return audio },
+    startMic() { assert.fail("the microphone was opened") },
+  }
+  const {hook, pushes} = voice(off)
+  const replaying = hook.replay(playButton(false))
+  assert.deepEqual(pushes, [])
+  routed()
+  await replaying
+  assert.equal(hook.started, true)
+  assert.deepEqual(pushes, [["replay", {id: 7}]])
+
+  // The push-to-talk key was pressed meanwhile, or voice was stopped.
+  for (const change of [{mode: "ptt"}, {audio: null}]) {
+    const {hook, pushes} = voice(off)
+    const replaying = hook.replay(playButton(false))
+    Object.assign(hook, change)
+    await replaying
+    assert.deepEqual(pushes, [])
+  }
+})
+
+// The hook with an open speaker, whose state changes and requests the test drives.
+function playing(state) {
+  const requests = []
+  const audio = {route: Promise.resolve()}
+  const {hook} = voice({
+    mode: "ptt-reply", started: true, audio, state: "speaking", currentSession: "1",
+    closeAudio() { Object.assign(this, {audio: null, mode: null, started: false, replayPushed: false}) },
+    request(event, id, onError) { requests.push(onError) },
+    playful() {}, syncMic() {}, syncControls() {},
+    ...state,
+  })
+  const quiet = {player: {stop() {}}}
+  Object.assign(audio, quiet)
+  return {hook, audio, requests}
+}
+
+test("the idle of an earlier reply leaves the speaker open for the replay, whose own closes it", async () => {
+  const {hook, audio} = playing()
+  await hook.replay(playButton(false))
+  hook.setState("idle")
+  assert.equal(hook.audio, audio)
+  hook.setState("thinking")
+  hook.setState("speaking")
+  hook.setState("idle")
+  assert.equal(hook.audio, null)
+})
+
+test("a refused replay closes the speaker, unless a reply still uses it", async () => {
+  const after = playing()
+  await after.hook.replay(playButton(false))
+  after.hook.setState("idle")
+  after.requests[0]()
+  assert.equal(after.hook.audio, null)
+
+  const during = playing()
+  await during.hook.replay(playButton(false))
+  during.requests[0]()
+  assert.equal(during.hook.audio, during.audio)
+  during.hook.setState("idle")
+  assert.equal(during.hook.audio, null)
+
+  const opened = playing({mode: null, audio: null, state: "chatting", openAudio(mode) {
+    return Object.assign(this, {audio: {route: Promise.resolve(), player: {stop() {}}}, mode}).audio
+  }})
+  await opened.hook.replay(playButton(false))
+  opened.requests[0]()
+  assert.equal(opened.hook.audio, null)
+})
+
+test("files can be sent without words once they are uploaded", () => {
+  const form = {querySelector: name => name === "textarea" ? {value: " "} : {disabled: false}}
+  const send = shown => {
+    const {hook, pushes, notes} = voice({mode: null, el: {querySelector: selector => shown.some(name => selector.endsWith(`[data-${name}]`)) || null}})
+    hook.sendText(form)
+    return [pushes.length, notes.at(-1)]
+  }
+  assert.deepEqual(send([]), [0, undefined])
+  assert.deepEqual(send(["file"]), [1, ""])
+  assert.deepEqual(send(["file", "uploading"]), [0, "Wait until your files are uploaded."])
+})
+
+test("a message can be sent over an answer that is playing, but not while voice starts", () => {
+  const form = text => ({querySelector: name => name === "textarea" ? {value: text} : {disabled: false}})
+  const playing = voice({mode: "ptt-reply", started: true})
+  playing.hook.sendText(form("Hello."))
+  assert.deepEqual(playing.pushes, [["text", {text: "Hello.", audio_response: false}]])
+  const starting = voice({mode: "ptt", started: false})
+  starting.hook.sendText(form("Hello."))
+  assert.deepEqual(starting.pushes, [])
+})
+
+test("the play button stops an answer it is playing", async () => {
+  const {hook, pushes} = voice({mode: "ptt-reply", started: true})
+  await hook.replay(playButton(true))
+  assert.deepEqual(pushes, [["interrupt", undefined]])
 })
 
 test("the searches' buttons work in the right pane, outside the hook's element", t => {

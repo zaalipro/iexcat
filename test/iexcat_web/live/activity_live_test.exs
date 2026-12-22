@@ -55,6 +55,81 @@ defmodule IexcatWeb.ActivityLiveTest do
     assert reading(view) == {last.id, "Thanks."}
   end
 
+  test "an answer can be read while it is spoken", %{conn: conn, sid: sid} do
+    say(sid, "assistant", "One.")
+    say(sid, "user", "Tell me more.")
+    {:ok, view, _html} = live(conn, ~p"/s/#{sid}")
+
+    send(view.pid, {:state, :thinking})
+    send(view.pid, {:caption, :assistant, "One.", true})
+    send(view.pid, {:caption, :assistant, "Two.", true})
+    assert has_element?(view, "#msg-live[aria-selected=true]", "One. Two.")
+    assert has_element?(view, "#reader .reader-title", "Answering now")
+    assert has_element?(view, "#reader .reader-text", "One. Two.")
+
+    # Its row has what was heard so far. The same words said before stay.
+    heard = say(sid, "assistant", "One.")
+    send(view.pid, {:state, :speaking})
+    refute has_element?(view, "#msg-#{heard.id}")
+    assert view |> element("#transcript") |> render() =~ ~r/One\..*Tell me more\..*One\. Two\./s
+
+    {:ok, _} = Sessions.update_message(heard, %{content: "One. Two."})
+    send(view.pid, {:state, :listening})
+    refute has_element?(view, "#msg-live")
+    assert reading(view) == {heard.id, "One. Two."}
+  end
+
+  test "a typed answer can be read while it is written", %{conn: conn, sid: sid} do
+    say(sid, "user", "Hi.")
+    {:ok, view, _html} = live(conn, ~p"/s/#{sid}")
+    send(view.pid, {:state, :chatting})
+    send(view.pid, {:text_delta, sid, "Hello "})
+    send(view.pid, {:text_delta, sid, "there."})
+    assert has_element?(view, "#reader .reader-text", "Hello there.")
+  end
+
+  test "the reader says a saved answer again", %{conn: conn, sid: sid} do
+    answer = say(sid, "assistant", "Because of the air.")
+    question = say(sid, "user", "And at night?")
+    {:ok, view, _html} = live(conn, ~p"/s/#{sid}")
+    refute has_element?(view, "#reader-replay")
+
+    view |> element("#msg-#{answer.id}") |> render_click()
+    assert has_element?(view, "#reader-replay[data-replay='#{answer.id}'][aria-pressed=false]")
+
+    # While it is said its line stays the only one.
+    send(view.pid, {:state, :thinking})
+    send(view.pid, {:replaying, answer.id})
+    send(view.pid, {:caption, :assistant, "Because of the air.", true})
+    assert has_element?(view, "#reader-replay[aria-pressed=true]")
+    assert has_element?(view, "#caption", "Because of the air.")
+    refute has_element?(view, "#msg-live")
+
+    send(view.pid, {:state, :idle})
+    assert has_element?(view, "#reader-replay[aria-pressed=false]")
+    assert has_element?(view, "#msg-#{question.id}")
+  end
+
+  test "an answer still being spoken can't be said again yet", %{conn: conn, sid: sid} do
+    {:ok, view, _html} = live(conn, ~p"/s/#{sid}")
+    send(view.pid, {:caption, :assistant, "One.", true})
+    assert has_element?(view, "#reader .reader-title", "Answering now")
+    refute has_element?(view, "#reader-replay")
+  end
+
+  test "the panels, the reader and its text can be resized", %{conn: conn, sid: sid} do
+    say(sid, "user", "Why is the sky blue?")
+    {:ok, view, _html} = live(conn, ~p"/s/#{sid}")
+
+    for panel <- ~w(rail side reader) do
+      assert has_element?(view, "[data-resize=#{panel}][role=separator][tabindex='0']")
+      assert has_element?(view, "##{panel}")
+    end
+
+    assert has_element?(view, "#reader [data-reader-text='-1']")
+    assert has_element?(view, "#reader [data-reader-text='1']")
+  end
+
   test "filters show one kind of line, and the reader its newest", %{conn: conn, sid: sid} do
     said = say(sid, "user", "Remember green.")
 
@@ -165,6 +240,8 @@ defmodule IexcatWeb.ActivityLiveTest do
           summary: "",
           searches: [],
           telling: nil,
+          replaying: nil,
+          saying: [],
           filter: :all,
           reading: nil,
           utc_offset: 0,

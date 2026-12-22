@@ -1,16 +1,17 @@
 // The searches' progress: a glowing strand for each one, drawn on a canvas.
 //
-// phx-hook="Strands" on #search-progress. Closed, the strands are woven into
-// one bar on .track. Open, each moves onto its own row's .strand. A strand
-// waves while its search runs, goes straight once the result is in, and moves
-// with the voice while it is read out.
+// phx-hook="Strands" on #search-progress. Closed, the strands are braided on
+// .track, so there are always as many moving lines as searches: lively while
+// one runs, calm while they wait to be read out. Open, each moves onto its own
+// row's .strand. The one being read out moves with the voice.
 //
 // A search reports no progress, so a strand grows by time: fast at first, then
 // slower and slower towards 90 %. The rest comes with the result.
 
-const EMBER = [236, 78, 20], AMBER = [255, 146, 72], PEACH = [255, 214, 178]
+const EMBER = [236, 78, 20]
 const CREAM = [246, 235, 221], GREY = [94, 90, 85]
-const TINTS = [EMBER, AMBER, PEACH]
+// Ember, gold, peach, coral and amber: neighbours in the braid look different.
+const TINTS = [EMBER, [255, 190, 84], [255, 220, 190], [226, 100, 92], [255, 146, 72]]
 // The canvas is this much larger than its box on each side, for the glow.
 const BLEED = 24
 
@@ -24,6 +25,12 @@ export function reach(covered, status, age) {
   return ease(covered, 1, 0.1)
 }
 
+// The height, about -1 to 1, of strand `at` of `count` at `x`. They are the same
+// wave, evenly shifted, so two strands cross but never lie on each other.
+export function braid(x, at, count, drift) {
+  return Math.sin(x * 0.043 - drift + 2 * Math.PI * at / count) * 0.85 + Math.sin(x * 0.019 + drift * 0.6) * 0.15
+}
+
 export const Strands = {
   mounted() {
     this.still = matchMedia("(prefers-reduced-motion: reduce)").matches
@@ -32,6 +39,9 @@ export const Strands = {
     this.strands = new Map()
     this.count = 0
     this.opened = 0
+    this.drift = 0
+    this.speed = 0
+    this.last = 0
     const frame = now => {
       this.draw(now / 1000)
       this.raf = requestAnimationFrame(frame)
@@ -71,6 +81,9 @@ export const Strands = {
     const rows = [...list.children]
     const level = document.getElementById("orb")?.orb?.level ?? 0
     this.opened = ease(this.opened, open ? 1 : 0, 0.14)
+    this.speed = ease(this.speed, rows.some(row => row.dataset.status === "running") ? 2.8 : 1.3, 0.05)
+    if (!this.still) this.drift += Math.min(0.1, t - this.last) * this.speed
+    this.last = t
 
     const ids = new Set(rows.map(row => row.dataset.id))
     for (const id of strands.keys()) if (!ids.has(id)) strands.delete(id)
@@ -83,17 +96,18 @@ export const Strands = {
       ctx.rect(-BLEED, list.getBoundingClientRect().top - root.top, root.width + 2 * BLEED, list.clientHeight)
       ctx.clip()
     }
-    for (const row of rows) {
+    for (const [at, row] of rows.entries()) {
       const to = open ? this.line(row.querySelector(".strand"), root) : home
       let s = strands.get(row.dataset.id)
       if (!s) {
-        s = {n: this.count++, since: t - Number(row.dataset.age), covered: 0, wave: 0, voice: 0, done: 0, failed: 0, ...to}
+        s = {n: this.count++, at, count: rows.length, since: t - Number(row.dataset.age), covered: 0, wave: 0, voice: 0, done: 0, failed: 0, ...to}
         strands.set(row.dataset.id, s)
       }
+      // The others make room when one comes or goes.
+      s.at = ease(s.at, at, 0.08)
+      s.count = ease(s.count, rows.length, 0.08)
       this.move(s, row, to, t, level)
     }
-    this.track(home, 1 - this.opened * 2)
-    for (const s of strands.values()) this.track(s, this.opened)
     ctx.globalCompositeOperation = "lighter"
     for (const s of strands.values()) this.strand(s, t)
     ctx.restore()
@@ -105,7 +119,9 @@ export const Strands = {
     s.status = status
     for (const key of ["x", "y", "w"]) s[key] = ease(s[key], to[key], 0.18)
     s.covered = reach(s.covered, status, t - s.since)
-    s.wave = ease(s.wave, status === "running" ? 1 : status === "telling" ? 0.35 + level * 1.1 : 0, 0.09)
+    const calm = 1 - this.opened
+    const waves = {running: 1, telling: 0.35 + level * 1.1, ready: 0.25 + 0.4 * calm, failed: 0.4 * calm}
+    s.wave = ease(s.wave, waves[status], 0.09)
     s.voice = ease(s.voice, status === "telling" ? 1 : 0, 0.1)
     s.done = ease(s.done, status === "ready" || status === "failed" ? 1 : 0, 0.07)
     s.failed = ease(s.failed, status === "failed" ? 1 : 0, 0.1)
@@ -118,43 +134,34 @@ export const Strands = {
     }
   },
 
-  // The dim line a strand grows along.
-  track({x, y, w}, alpha) {
-    if (alpha <= 0) return
-    const {ctx} = this
-    ctx.globalAlpha = Math.min(1, alpha)
-    ctx.strokeStyle = "#2C2A27"
-    ctx.lineWidth = 2
-    ctx.beginPath()
-    ctx.moveTo(x, y)
-    ctx.lineTo(x + w, y)
-    ctx.stroke()
-  },
-
+  // A strand moves along its whole line from the start. The part it has covered
+  // glows, with a bright head while its search runs.
   strand(s, t) {
     const {ctx} = this
     const length = Math.max(2, s.w * s.covered)
-    const height = s.wave * (11 - 5.5 * this.opened)
-    const drift = this.still ? 0 : t * (2.6 + (s.n % 3) * 0.5)
-    const phase = (s.n % 3) * 2.1
-    const tint = mix(mix(mix(TINTS[s.n % 3], CREAM, s.done * 0.55), EMBER, s.voice), GREY, s.failed)
-    // Closed, straight strands lie on top of each other, so each one is fainter.
-    const stacked = s.done * (1 - this.opened)
-
-    const path = new Path2D()
-    for (let i = 0; i <= length; i += 2) {
-      const taper = Math.pow(Math.sin(Math.PI * Math.min(1, i / length)), 0.7)
-      const calm = Math.sin(i * (0.047 + (s.n % 3) * 0.009) - drift + phase) * 0.75 + Math.sin(i * 0.021 + drift * 0.7 + phase) * 0.4
-      const voice = this.still ? 0 : Math.sin(i * 0.15 - t * 9) * Math.cos(i * 0.043 + t * 2.2)
-      const y = s.y + height * taper * ease(calm, voice, s.voice)
-      if (i) path.lineTo(s.x + i, y)
-      else path.moveTo(s.x, y)
+    const height = s.wave * ease(Math.min(18, 10 + 2 * s.count), 5.5, this.opened)
+    const tint = mix(mix(mix(TINTS[s.n % TINTS.length], CREAM, s.done * 0.25), EMBER, s.voice), GREY, s.failed)
+    const at = x => {
+      const taper = Math.pow(Math.sin(Math.PI * Math.min(1, x / s.w)), 0.6)
+      const voice = this.still ? 0 : Math.sin(x * 0.15 - t * 9) * Math.cos(x * 0.043 + t * 2.2)
+      return s.y + height * taper * ease(braid(x, s.at, s.count, this.drift), voice, s.voice)
     }
+    const wave = to => {
+      const path = new Path2D()
+      path.moveTo(s.x, at(0))
+      for (let x = 2; x <= to; x += 2) path.lineTo(s.x + x, at(x))
+      return path
+    }
+
     ctx.strokeStyle = rgba(tint)
-    ctx.globalAlpha = 0.2 * (1 - s.done * 0.7) * (1 - stacked * 0.8)
+    ctx.lineWidth = 2
+    ctx.globalAlpha = 0.34
+    ctx.stroke(wave(s.w))
+    const path = wave(length)
+    ctx.globalAlpha = 0.2 * (1 - s.done * 0.6)
     ctx.lineWidth = 8
     ctx.stroke(path)
-    ctx.globalAlpha = 0.95 - stacked * 0.6
+    ctx.globalAlpha = 0.95
     ctx.lineWidth = 2.2
     ctx.shadowColor = rgba(tint, 0.8 - s.done * 0.5)
     ctx.shadowBlur = 9
@@ -162,17 +169,17 @@ export const Strands = {
     ctx.shadowBlur = 0
 
     if (s.status === "running") {
-      const x = s.x + length
-      const glow = ctx.createRadialGradient(x, s.y, 0, x, s.y, 9)
+      const x = s.x + length, y = at(length)
+      const glow = ctx.createRadialGradient(x, y, 0, x, y, 9)
       glow.addColorStop(0, rgba(tint, 0.9))
       glow.addColorStop(1, rgba(tint, 0))
       ctx.fillStyle = glow
       ctx.beginPath()
-      ctx.arc(x, s.y, 9, 0, 7)
+      ctx.arc(x, y, 9, 0, 7)
       ctx.fill()
       ctx.fillStyle = "#FFF3E6"
       ctx.beginPath()
-      ctx.arc(x, s.y, 2, 0, 7)
+      ctx.arc(x, y, 2, 0, 7)
       ctx.fill()
     }
   },

@@ -34,6 +34,8 @@ defmodule IexcatWeb.Router do
   scope "/", IexcatWeb do
     pipe_through [:browser, :require_auth]
 
+    get "/attachments/:id", AttachmentController, :show
+
     live_session :app, on_mount: {IexcatWeb.Plugs.RequireAuth, :require_auth} do
       live "/", AppLive, :index
       live "/s/:session_id", AppLive, :session

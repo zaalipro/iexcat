@@ -35,6 +35,8 @@ defmodule Iexcat.Settings do
     {"max", "Max"}
   ]
   @lengths [{"short", "Short"}, {"medium", "Medium"}, {"long", "Long"}]
+  # The conversation's text on screen, in percent.
+  @text_sizes [85, 100, 115, 130, 150, 175, 200]
 
   @defaults %{
     "ears" => %{"provider" => "groq", "model" => "whisper-large-v3-turbo", "language" => nil},
@@ -69,7 +71,7 @@ defmodule Iexcat.Settings do
         "Summarize the conversation so far. Keep decisions, open questions, numbers and anything I asked you to remember. Drop small talk."
     },
     "search" => %{"enabled" => true, "tavily_url" => nil},
-    "look" => %{"playful" => false},
+    "look" => %{"playful" => false, "text_size" => 100},
     "panels" => %{"rail" => true, "side" => true},
     "shortcuts" => %{"hold" => "Space", "toggle" => "Alt+KeyV"},
     "devices" => %{}
@@ -185,6 +187,20 @@ defmodule Iexcat.Settings do
     change_data(fn data ->
       open = get_in(data, ["panels", panel]) != false
       put_path(data, ["panels", panel], not open)
+    end)
+  end
+
+  @doc "The sizes of the conversation's text, in percent, smallest first."
+  @spec text_sizes() :: [pos_integer()]
+  def text_sizes, do: @text_sizes
+
+  @doc "Makes the conversation's text one size smaller (-1) or larger (1)."
+  @spec step_text_size(-1 | 1) :: :ok
+  def step_text_size(by) when by in [-1, 1] do
+    change_data(fn data ->
+      size = get_in(data, ["look", "text_size"]) || @defaults["look"]["text_size"]
+      at = Enum.find_index(@text_sizes, &(&1 == size)) + by
+      put_path(data, ["look", "text_size"], Enum.at(@text_sizes, max(at, 0), size))
     end)
   end
 

@@ -9,6 +9,7 @@ defmodule Iexcat.Brain.OpenAIResponses do
   @behaviour Iexcat.Brain
 
   alias Iexcat.Brain
+  alias Iexcat.Brain.Request
 
   @impl true
   def headers(config), do: Brain.bearer(config.api_key)
@@ -68,6 +69,9 @@ defmodule Iexcat.Brain.OpenAIResponses do
 
   def handle(_data, acc, _on_event), do: {:ok, acc}
 
+  defp items(%{role: :user, content: parts}) when is_list(parts),
+    do: [%{role: "user", content: Enum.map(parts, &part/1)}]
+
   defp items(%{role: :user, content: content}), do: [%{role: "user", content: content}]
 
   defp items(%{role: :assistant} = msg) do
@@ -88,6 +92,18 @@ defmodule Iexcat.Brain.OpenAIResponses do
 
   defp items(%{role: :tool} = msg),
     do: [%{type: "function_call_output", call_id: msg.tool_call_id, output: msg.content}]
+
+  defp part(%{type: :text, text: text}), do: %{type: "input_text", text: text}
+
+  defp part(%{type: :image} = file),
+    do: %{type: "input_image", image_url: Request.data_url(file)}
+
+  # Meta's; OpenAI has no video input.
+  defp part(%{type: :video} = file),
+    do: %{type: "input_video", video_url: Request.data_url(file)}
+
+  defp part(%{type: :pdf} = file),
+    do: %{type: "input_file", filename: file.name, file_data: Request.data_url(file)}
 
   # strict: false because OpenAI defaults Responses tools to strict schemas.
   defp tool(tool) do

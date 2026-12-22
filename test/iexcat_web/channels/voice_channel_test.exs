@@ -513,7 +513,7 @@ defmodule IexcatWeb.VoiceChannelTest do
 
     # The hook sends a number. Only one SQLite can store reaches the
     # session: a bigger one would crash the lookup.
-    for event <- ~w(read_search cancel_search),
+    for event <- ~w(read_search cancel_search replay),
         bad <- ["#{id}", 0, -1, 9_223_372_036_854_775_808, id * 1.0, nil] do
       ref = push(channel, event, %{"id" => bad})
       assert_reply ref, :error, %{reason: "Bad request."}, 1_000
@@ -525,6 +525,9 @@ defmodule IexcatWeb.VoiceChannelTest do
     # The largest is looked up, and isn't there.
     ref = push(channel, "read_search", %{"id" => 9_223_372_036_854_775_807})
     assert_reply ref, :error, %{reason: "That result isn't waiting."}, 1_000
+
+    ref = push(channel, "replay", %{"id" => 9_223_372_036_854_775_807})
+    assert_reply ref, :error, %{reason: "That answer isn't in this conversation."}, 1_000
 
     refute_received %Message{event: "state", payload: %{state: "chatting"}}
     assert Repo.get(Search, id).status == "ready"

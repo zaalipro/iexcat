@@ -106,7 +106,7 @@ defmodule Iexcat.Brain do
 
   defp do_stream(config, request, on_event) do
     adapter = adapter(config.format)
-    {path, body} = adapter.request(config, request)
+    {path, body} = adapter.request(config, Request.join_texts(request))
 
     into = fn {:data, data}, {req, resp} ->
       if resp.status == 200 do

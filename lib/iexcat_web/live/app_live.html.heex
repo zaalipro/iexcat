@@ -6,6 +6,7 @@
       @session == nil && "no-session",
       @orb_state != :idle && "live"
     ]}
+    style={"--text-size: #{@settings["look"]["text_size"] / 100}"}
     phx-window-keydown={close_sheets()}
     phx-key="Escape"
   >
@@ -100,13 +101,14 @@
           </div>
           <div :if={@chat_open} id="chat-thread" role="log" aria-label="Conversation messages">
             <div>
-              <p
+              <div
                 :for={msg <- chat_messages(@transcript)}
                 id={"chat-message-#{msg.id}"}
                 class={["chat-message", msg.role == "user" && "you"]}
               >
+                <.attached files={msg.attachments} />
                 <span class="sr-only">{msg.role}:</span><span class="chat-text">{msg.content}</span>
-              </p>
+              </div>
               <p :if={@chat_progress != ""} class="chat-message" id="chat-progress">
                 <span class="chat-text">{@chat_progress}</span>
               </p>
@@ -131,6 +133,7 @@
             :if={@searches != []}
             searches={@searches}
             telling={@telling}
+            told={@saying}
             voice_off={@orb_state == :idle}
           />
           <p id="voice-note" class="voice-note" phx-update="ignore" role="status"></p>
@@ -254,6 +257,10 @@
             </button>
           </div>
           <hr />
+          <div class="menu-row">
+            <span class="label">Text size</span>
+            <.text_size id="menu-text-size" size={@settings["look"]["text_size"]} />
+          </div>
           <div
             id="audio-devices"
             phx-hook="AudioDevices"
@@ -321,30 +328,45 @@
           </div>
         </section>
       </div>
-      <.form
-        :if={@session}
-        for={@chat_form}
-        id="chat-form"
-        class="chat-form"
-        method="post"
-        phx-update="ignore"
-      >
-        <.input
-          field={@chat_form[:text]}
-          id="chat-input"
-          type="textarea"
-          class="chat-input"
-          rows="1"
-          required
-          maxlength="8000"
-          placeholder="Type a message…"
-          aria-label="Message"
-          title="Enter to send, Shift+Enter for a new line"
-        />
-        <button type="submit" id="chat-send" aria-label="Send message" title="Send message">
-          <.icon name="hero-arrow-up" class="size-5" />
-        </button>
-      </.form>
+      <div :if={@session} id="composer" class="composer" phx-hook="Attach">
+        <.composer_files pending={@pending} upload={@uploads.files} />
+        <p :if={@attach_error} id="attach-error" class="attach-error" role="alert">
+          {@attach_error}
+        </p>
+        <.form
+          for={@chat_form}
+          id="chat-form"
+          class="chat-form"
+          method="post"
+          phx-update="ignore"
+        >
+          <button type="button" id="attach" aria-label="Attach files" title="Attach files">
+            <.icon name="hero-paper-clip" class="size-5" />
+          </button>
+          <input type="file" id="attach-picker" multiple hidden />
+          <.input
+            field={@chat_form[:text]}
+            id="chat-input"
+            type="textarea"
+            class="chat-input"
+            rows="1"
+            maxlength="8000"
+            placeholder="Type a message…"
+            aria-label="Message"
+            title="Enter to send, Shift+Enter for a new line"
+          />
+          <button type="submit" id="chat-send" aria-label="Send message" title="Send message">
+            <.icon name="hero-arrow-up" class="size-5" />
+          </button>
+        </.form>
+        <%!-- The hook puts the files into this input. --%>
+        <form id="attach-form" phx-change="attach" phx-submit="attach" hidden>
+          <.live_file_input upload={@uploads.files} />
+        </form>
+        <div class="drop-hint" aria-hidden="true">
+          <.icon name="hero-arrow-down-tray" class="size-5" />Drop to attach
+        </div>
+      </div>
     </main>
 
     <.side_pane
@@ -355,6 +377,8 @@
       transcript={@transcript}
       searches={@searches}
       telling={@telling}
+      replaying={@replaying}
+      saying={if @chat_progress != "", do: [@chat_progress], else: @saying}
       filter={@filter}
       reading={@reading}
       utc_offset={@utc_offset}
@@ -362,6 +386,9 @@
       session={@session}
       files_rev={@files_rev}
     />
+
+    <.resize_handle id="rail-resize" panel="rail" label="Projects width" />
+    <.resize_handle :if={@session} id="side-resize" panel="side" label="Notes and Activity width" />
 
     <div class="scrim" id="scrim" phx-click={close_sheets()}></div>
     <.project_sheet

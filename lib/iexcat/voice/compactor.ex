@@ -116,7 +116,8 @@ defmodule Iexcat.Voice.Compactor do
       "Reply with the new summary only."
   end
 
-  defp line(%{role: "user", content: c}), do: "User: #{c}"
+  defp line(%{role: "user", content: c, attachments: files}),
+    do: "User: #{c}" <> Enum.map_join(files, &" [attached #{&1.name}]")
 
   defp line(%{role: "assistant", web: true}),
     do: "Assistant: [answer based on web results, not shown]"

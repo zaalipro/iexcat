@@ -58,7 +58,7 @@ defmodule Iexcat.Voice.SessionServer do
 
   require Logger
 
-  alias Iexcat.{Brain, Projects, ProviderError, Searches, Sessions, Settings}
+  alias Iexcat.{Attachments, Brain, Projects, ProviderError, Searches, Sessions, Settings}
   alias Iexcat.Brain.Request
   alias Iexcat.Searches.{Runner, Search}
 
@@ -213,6 +213,10 @@ defmodule Iexcat.Voice.SessionServer do
   @spec cancel_search(pid(), integer()) :: :ok | {:error, String.t()}
   def cancel_search(pid, id), do: GenServer.call(pid, {:cancel_search, self(), id}, @call_timeout)
 
+  @doc "Speaks the saved answer `id` again. Its text goes to the Mouth, and nothing new is saved."
+  @spec replay(pid(), integer()) :: :ok | {:error, String.t()}
+  def replay(pid, id), do: GenServer.call(pid, {:replay, self(), id}, @call_timeout)
+
   ## Server
 
   @impl true
@@ -266,7 +270,8 @@ defmodule Iexcat.Voice.SessionServer do
     brain = Settings.brain(settings)
 
     cond do
-      text == "" or byte_size(text) > 32_000 or String.length(text) > 8_000 ->
+      (text == "" and Attachments.pending(s.session_id) == []) or byte_size(text) > 32_000 or
+          String.length(text) > 8_000 ->
         {:reply, {:error, "Enter a message of up to 8,000 characters."}, s}
 
       s.transcribing != nil ->
@@ -307,8 +312,19 @@ defmodule Iexcat.Voice.SessionServer do
     end
   end
 
+  # Another answer takes the place of the one being replayed.
+  def handle_call({:replay, from, id}, _from, %{channel: from} = s) do
+    message = Sessions.get_answer(s.session_id, id)
+
+    cond do
+      busy?(s) and not replaying?(s) -> {:reply, {:error, "Wait until iexcat has finished."}, s}
+      message == nil -> {:reply, {:error, "That answer isn't in this conversation."}, s}
+      true -> {:reply, :ok, s |> drop_reply() |> start_replay(message)}
+    end
+  end
+
   def handle_call({request, _from, _id}, _caller, s)
-      when request in [:read_search, :cancel_search],
+      when request in [:read_search, :cancel_search, :replay],
       do: {:reply, {:error, "This session is open on another device."}, s}
 
   # A web_search call of the current reply task. Its tool row is saved here:
@@ -674,6 +690,8 @@ defmodule Iexcat.Voice.SessionServer do
   defp transcribed(s, result, heard) do
     with {:ok, text} <- result,
          {:ok, message, audio, s} <- save_user_text(s, text, heard) do
+      :ok = Attachments.claim(message)
+
       s =
         %{s | pending_user: nil, user_audio: audio}
         |> notify({:caption, :user, message.content, true})
@@ -712,7 +730,8 @@ defmodule Iexcat.Voice.SessionServer do
         {:ok, message, %{id: id, pcm: heard.joined.pcm}, resume(s)}
 
       true ->
-        content = pending.content <> " " <> text
+        # A message that was only files has no words yet.
+        content = String.trim("#{pending.content} #{text}")
         {:ok, message} = Sessions.update_message(pending, %{content: content})
         {:ok, message, nil, resume(s)}
     end
@@ -757,6 +776,10 @@ defmodule Iexcat.Voice.SessionServer do
       mode: mode,
       brain: Brain.config(brain),
       offered: offered,
+      # The model that is sent the files. An answer to a search does without.
+      reader: if(delivery, do: nil, else: Attachments.reader(brain)),
+      # The files that the Brain refused in this reply (converse_without/5).
+      left_out: [],
       full: if(delivery, do: [delivery.id], else: []),
       note: note,
       delivery: delivery
@@ -770,20 +793,35 @@ defmodule Iexcat.Voice.SessionServer do
 
     # `web`: the answer is written from web results, so its row is flagged.
     # `delivery`: the search and event row of the answer being read out.
-    reply = %{
-      user: user_message,
-      mode: mode,
-      text: [],
-      fallback: "",
-      sentences: %{},
-      acked: MapSet.new(),
-      replied: false,
-      assistant: nil,
-      web: delivery != nil,
-      delivery: delivery && %{search: delivery, event: opts[:event]}
-    }
+    reply =
+      new_reply(%{
+        user: user_message,
+        mode: mode,
+        web: delivery != nil,
+        delivery: delivery && %{search: delivery, event: opts[:event]}
+      })
 
     %{s | turn: turn, task: task, reply: reply}
+  end
+
+  defp new_reply(attrs) do
+    Map.merge(
+      %{
+        user: nil,
+        mode: :voice,
+        text: [],
+        fallback: "",
+        sentences: %{},
+        acked: MapSet.new(),
+        replied: false,
+        assistant: nil,
+        web: false,
+        delivery: nil,
+        # The id of the saved answer this reply says again.
+        replay: nil
+      },
+      attrs
+    )
   end
 
   # Each feature that is on offers its tools. Search counts as on only when a
@@ -799,6 +837,7 @@ defmodule Iexcat.Voice.SessionServer do
   defp save_text(s, settings, text, mode) do
     case Sessions.add_message(s.session_id, %{role: "user", content: text}) do
       {:ok, message} ->
+        :ok = Attachments.claim(message)
         state = if mode == :text, do: :chatting, else: :thinking
 
         s =
@@ -876,8 +915,14 @@ defmodule Iexcat.Voice.SessionServer do
         |> Enum.sort()
         |> Enum.map_join(" ", &elem(&1, 1))
 
-      {:ok, assistant} = save_assistant(s.session_id, reply, content)
-      maybe_finish(%{s | reply: %{reply | acked: acked, assistant: assistant}})
+      reply = %{reply | acked: acked}
+
+      if reply.replay do
+        maybe_finish(%{s | reply: reply})
+      else
+        {:ok, assistant} = save_assistant(s.session_id, reply, content)
+        maybe_finish(%{s | reply: %{reply | assistant: assistant}})
+      end
     else
       s
     end
@@ -930,7 +975,7 @@ defmodule Iexcat.Voice.SessionServer do
   defp release(%{held: held} = s) do
     held
     |> Enum.reverse()
-    |> Enum.reduce(%{s | held: nil}, fn
+    |> Enum.reduce(tell(%{s | held: nil}), fn
       {:ended, outcome}, s -> reply_ended(s, outcome)
       {:event, event}, s -> turn_event(event, s)
     end)
@@ -948,6 +993,9 @@ defmodule Iexcat.Voice.SessionServer do
     cond do
       map_size(reply.sentences) != MapSet.size(reply.acked) ->
         s
+
+      reply.replay ->
+        listen(%{s | reply: nil})
 
       reply.fallback == "" ->
         s |> end_reply() |> chain_or_listen()
@@ -1220,6 +1268,26 @@ defmodule Iexcat.Voice.SessionServer do
 
   defp chain_or_listen(s), do: listen(s)
 
+  ## Saying an answer again
+
+  # With voice off it is a single reply on the speaker the browser opened for
+  # it, as after push-to-talk, but no waiting answer follows it.
+  defp start_replay(s, message) do
+    turn = s.turn + 1
+    settings = Mouth.with_keys(settings(s.session_id))
+    ctx = %{server: self(), turn: turn, session_id: s.session_id, settings: settings}
+    task = Task.async(fn -> run_replay(ctx, message.content) end)
+    reply = new_reply(%{replay: message.id})
+
+    %{s | turn: turn, task: task, reply: reply, one_shot: not s.voice}
+    |> set_state(:thinking)
+    |> tell()
+  end
+
+  # An answer is being said again, and nobody is speaking over it.
+  defp replaying?(%{reply: %{replay: id}, ears: nil, transcribing: nil}), do: id != nil
+  defp replaying?(_s), do: false
+
   # The row that brings a finished search into the history: its results, or
   # its failure text.
   defp event_attrs(search) do
@@ -1307,6 +1375,12 @@ defmodule Iexcat.Voice.SessionServer do
     s
   end
 
+  # Which answer is being said again.
+  defp tell(%{reply: %{replay: id}} = s) when id != nil do
+    Phoenix.PubSub.broadcast(Iexcat.PubSub, "session:#{s.session_id}", {:replaying, id})
+    s
+  end
+
   defp tell(s), do: s
 
   defp broadcast_state(s) do
@@ -1342,11 +1416,29 @@ defmodule Iexcat.Voice.SessionServer do
 
   defp run_reply(%{mode: :text} = ctx), do: generate_reply(ctx)
 
-  defp run_reply(ctx) do
+  defp run_reply(ctx), do: with_mouth(ctx, &generate_reply/1)
+
+  # A saved answer goes to the Mouth alone. Its text is on the page already,
+  # so a Mouth that can't speak is an error here.
+  defp run_replay(ctx, text) do
+    with_mouth(ctx, fn ctx ->
+      {sentences, rest} = Sentences.split(text, ctx.max)
+      Enum.each(sentences ++ Sentences.flush(rest, ctx.max), &speak(ctx, &1))
+
+      if Process.get(@speech).text_only do
+        {:error, %ProviderError{provider: :groq, kind: :terms_required}}
+      else
+        send(ctx.server, {:turn, ctx.turn, :replied})
+        {:ok, %{input_tokens: nil}}
+      end
+    end)
+  end
+
+  defp with_mouth(ctx, speak_reply) do
     with {:ok, settings} <- Mouth.resolve_voice(ctx.settings) do
       ctx = Map.merge(ctx, %{settings: settings, max: Mouth.max_chars(settings)})
       Process.put(@speech, %{buf: "", idx: 0, acked: 0, text_only: false, voice: settings})
-      generate_reply(ctx)
+      speak_reply.(ctx)
     end
   catch
     {:mouth_error, %ProviderError{} = e} -> {:error, e}
@@ -1420,10 +1512,48 @@ defmodule Iexcat.Voice.SessionServer do
       {:error, %ProviderError{kind: :tools_unsupported} = e} ->
         {:error, %{e | kind: :bad_request}}
 
+      # The model may take no files, or not these, or fewer.
+      {:error, %ProviderError{kind: kind} = e}
+      when kind in [:bad_request, :not_found, :context_length] ->
+        case Prompt.files_to_drop(request.messages) do
+          [] -> {:error, e}
+          files -> converse_without(files, ctx, request, flags, e)
+        end
+
       {:error, _} = error ->
         error
     end
   end
+
+  # Asks again without `files`, and then without more of them if that fails
+  # too. When it works they were the reason: this model isn't sent them again,
+  # and the user is told, unless it still saw the latest ones. If more had to
+  # go, only files of their kind are to blame here: a video that was refused
+  # says nothing about an earlier photo.
+  defp converse_without(files, ctx, request, flags, e) do
+    ids = Enum.map(files, & &1.id)
+    ctx = %{ctx | left_out: ctx.left_out ++ ids}
+    request = %{request | messages: Prompt.without_files(request.messages, ids)}
+
+    with {:ok, _usage, used} = answered <- converse(ctx, request, flags) do
+      rest = request.messages |> Prompt.files() |> Enum.concat()
+      more = Enum.filter(rest, &(&1.id in used.left_out))
+      blamed = if more == [], do: files, else: Enum.filter(files, &same_kind?(&1, more))
+      :ok = Attachments.refuse(Enum.map(blamed, & &1.id), ctx.reader)
+
+      if more == [] and Enum.all?(rest, &(&1.type == :text)) do
+        names = Enum.map_join(files, ", ", & &1.name)
+        notice = "The model answered without #{names}. #{ProviderError.message(e)}"
+        send(ctx.server, {:turn, ctx.turn, {:notice, notice}})
+      end
+
+      answered
+    else
+      _error -> {:error, e}
+    end
+  end
+
+  defp same_kind?(file, others), do: Enum.any?(others, &(&1.type == file.type))
 
   # The flags for the round after one whose calls ran. A search_details call
   # makes every later round of the reply a web round (run_tool/4), and the
@@ -1516,8 +1646,9 @@ defmodule Iexcat.Voice.SessionServer do
   # A delivery's note goes in its notice, ahead of the results, so the
   # untrusted results end the message.
   defp history(ctx, read) do
-    opts = [offered: ctx.offered, full: ctx.full ++ read, note: ctx.delivery && ctx.note]
-    Prompt.messages(ctx.session.id, opts)
+    note = ctx.delivery && ctx.note
+    opts = [offered: ctx.offered, full: ctx.full ++ read, note: note, reader: ctx.reader]
+    ctx.session.id |> Prompt.messages(opts) |> Prompt.without_files(ctx.left_out)
   end
 
   # The system prompt's rules always match the tools the request sends. The

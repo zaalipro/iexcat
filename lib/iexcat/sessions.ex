@@ -242,13 +242,18 @@ defmodule Iexcat.Sessions do
     :ok
   end
 
-  @doc "Non-compacted messages, oldest first."
+  @doc "The answer `id` of this session, or nil."
+  @spec get_answer(integer(), integer()) :: Message.t() | nil
+  def get_answer(session_id, id),
+    do: Repo.get_by(Message, id: id, session_id: session_id, role: "assistant")
+
+  @doc "Non-compacted messages with their attachments (not the files' data), oldest first."
   @spec active_messages(integer()) :: [Message.t()]
   def active_messages(session_id) do
     session_id |> messages_query() |> where([m], not m.compacted) |> Repo.all()
   end
 
-  @doc "All messages, oldest first."
+  @doc "All messages with their attachments (not the files' data), oldest first."
   @spec transcript(integer()) :: [Message.t()]
   def transcript(session_id), do: session_id |> messages_query() |> Repo.all()
 
@@ -272,6 +277,10 @@ defmodule Iexcat.Sessions do
   end
 
   defp messages_query(session_id) do
-    from(m in Message, where: m.session_id == ^session_id, order_by: [asc: m.id])
+    from(m in Message,
+      where: m.session_id == ^session_id,
+      order_by: [asc: m.id],
+      preload: :attachments
+    )
   end
 end

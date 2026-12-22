@@ -133,6 +133,13 @@ defmodule Iexcat.SearchesTest do
     assert Searches.pages(nil) == []
   end
 
+  test "the answer is the digest's first line" do
+    results = [%{title: "Cars", url: "https://cars.example", snippet: "Answer: no"}]
+    assert Searches.answer(Runner.digest("The RAV4.\nIt won.", results)) == "The RAV4. It won."
+    assert Searches.answer(Runner.digest(nil, results)) == nil
+    assert Searches.answer(nil) == nil
+  end
+
   test "clean_query" do
     assert Searches.clean_query("  Best\n selling\tcar ") == "Best selling car"
     assert Searches.clean_query(String.duplicate("a", 450)) == String.duplicate("a", 400)

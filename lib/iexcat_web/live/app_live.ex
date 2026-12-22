@@ -11,7 +11,8 @@ defmodule IexcatWeb.AppLive do
   waiting are a progress under the caption (`#search-progress`) and a list in
   Activity (`#searches`), read again from the database on every
   `{:searches_changed, id}` there; `{:telling, search_id}` says which one is
-  being read out. The voice client (`phx-hook="Voice"`) is attached in the
+  being read out, and `{:replaying, message_id}` which saved answer is being
+  said again. The voice client (`phx-hook="Voice"`) is attached in the
   browser with `data-token` (a `"voice"` `Phoenix.Token`), `data-session-id`
   and `data-settings` on `#talk`; it also sends their Tell me now and × to
   the session.
@@ -28,9 +29,10 @@ defmodule IexcatWeb.AppLive do
   """
   use IexcatWeb, :live_view
 
+  import IexcatWeb.AttachmentComponents
   import IexcatWeb.WorkspaceComponents
 
-  alias Iexcat.{Auth, Catalog, Projects, Searches, Sessions, Settings}
+  alias Iexcat.{Attachments, Auth, Catalog, Projects, Searches, Sessions, Settings}
   alias Iexcat.Providers.Groq
   alias IexcatWeb.Activity
 
@@ -73,7 +75,12 @@ defmodule IexcatWeb.AppLive do
        memory: "",
        transcript: [],
        searches: [],
+       # The files that wait for the next message.
+       pending: [],
+       attach_error: nil,
        telling: nil,
+       replaying: nil,
+       saying: [],
        # After a lost connection, the tab that was open.
        pane_tab: Map.get(@tabs, params["tab"], :notes),
        # Activity: its filter, and the id of the line in its reader (nil for the newest).
@@ -106,6 +113,16 @@ defmodule IexcatWeb.AppLive do
        files_rev: 0,
        title_rev: 0,
        host: host(socket.host_uri)
+     )
+     |> allow_upload(:files,
+       accept: :any,
+       max_entries: Attachments.max_files(),
+       max_file_size: Attachments.max_size(),
+       chunk_size: 256_000,
+       # A slow phone may need longer than the usual 10 s for a chunk.
+       chunk_timeout: 60_000,
+       auto_upload: true,
+       progress: &uploaded/3
      )}
   end
 
@@ -305,6 +322,11 @@ defmodule IexcatWeb.AppLive do
     {:noreply, socket}
   end
 
+  def handle_event("text_size", %{"by" => by}, socket) when by in ~w(-1 1) do
+    :ok = Settings.step_text_size(String.to_integer(by))
+    {:noreply, socket}
+  end
+
   def handle_event("save_shortcut", %{"action" => action, "binding" => binding}, socket) do
     preference_reply(socket, Settings.save_shortcut(action, binding))
   end
@@ -339,6 +361,37 @@ defmodule IexcatWeb.AppLive do
   # Enter in the form submits it, with nothing changed.
   def handle_event("choose", _params, socket), do: {:noreply, socket}
 
+  # LiveView has checked the size and the number of the files that were picked.
+  def handle_event("attach", _params, socket) do
+    %{entries: entries, max_entries: max} = upload = socket.assigns.uploads.files
+    large = Enum.reject(entries, & &1.valid?)
+    extra = Enum.drop(entries, max)
+
+    error =
+      cond do
+        extra != [] ->
+          "One message takes up to #{max} files."
+
+        large != [] ->
+          "#{hd(large).client_name} is larger than #{div(upload.max_file_size, 1_000_000)} MB."
+
+        true ->
+          nil
+      end
+
+    {:noreply, socket |> assign(attach_error: error) |> cancel_uploads(Enum.uniq(large ++ extra))}
+  end
+
+  def handle_event("cancel_upload", %{"ref" => ref}, socket) do
+    entries = Enum.filter(socket.assigns.uploads.files.entries, &(&1.ref == ref))
+    {:noreply, cancel_uploads(socket, entries)}
+  end
+
+  def handle_event("detach", %{"id" => id}, %{assigns: %{session: %{id: session_id}}} = socket) do
+    if id = parse_id(id), do: Attachments.remove(session_id, id)
+    {:noreply, assign(socket, pending: Attachments.pending(session_id), attach_error: nil)}
+  end
+
   def handle_event("clear_choices", _params, %{assigns: %{session: %{id: id}}} = socket) do
     :ok = Sessions.clear_choices(id)
     {:noreply, socket}
@@ -370,12 +423,19 @@ defmodule IexcatWeb.AppLive do
   def handle_info({:state, state}, socket) when state in @orb_states do
     chat_open = state == :chatting or (state == :idle and socket.assigns.chat_open)
 
+    # Once the answer was spoken, its row in the transcript takes over.
+    saying = if state == :speaking, do: socket.assigns.saying, else: []
+
     socket =
       socket
-      |> assign(orb_state: state, chat_open: chat_open, chat_progress: "")
+      |> assign(orb_state: state, chat_open: chat_open, chat_progress: "", saying: saying)
       |> refresh_session()
 
-    socket = if state in [:idle, :listening], do: assign(socket, telling: nil), else: socket
+    socket =
+      if state in [:idle, :listening],
+        do: assign(socket, telling: nil, replaying: nil),
+        else: socket
+
     {:noreply, if(state == :idle, do: assign(socket, caption: nil), else: socket)}
   end
 
@@ -395,12 +455,31 @@ defmodule IexcatWeb.AppLive do
     {:noreply, assign(socket, searches: searches(id))}
   end
 
+  # A file was attached to the open session, removed or sent, here or in another tab.
+  def handle_info({:attachments_changed, id}, %{assigns: %{session: %{id: id}}} = socket) do
+    {:noreply, assign(socket, pending: Attachments.pending(id))}
+  end
+
   # The answer to this search started being read out.
   def handle_info({:telling, search_id}, socket),
     do: {:noreply, assign(socket, telling: search_id)}
 
-  def handle_info({:caption, role, text, _final?}, socket) do
-    {:noreply, assign(socket, caption: %{role: role, text: text})}
+  # This saved answer is being said again.
+  def handle_info({:replaying, message_id}, socket),
+    do: {:noreply, assign(socket, replaying: message_id)}
+
+  # The assistant's come one by one, a little before each is heard. The ones
+  # said again have their line in Activity already.
+  def handle_info({:caption, role, text, final?}, socket) do
+    new? = role == :assistant and socket.assigns.replaying == nil
+    saying = if new?, do: [text], else: []
+    # The user's words are saved by now, with their files.
+    socket = if role == :user and final?, do: refresh_session(socket), else: socket
+
+    {:noreply,
+     socket
+     |> assign(caption: %{role: role, text: text})
+     |> update(:saying, &(&1 ++ saying))}
   end
 
   def handle_info({:toast, text}, socket) do
@@ -574,6 +653,24 @@ defmodule IexcatWeb.AppLive do
     end
   end
 
+  defp cancel_uploads(socket, entries),
+    do: Enum.reduce(entries, socket, &cancel_upload(&2, :files, &1.ref))
+
+  # The file is here: it waits with the session for its next message.
+  defp uploaded(:files, %{done?: true} = entry, %{assigns: %{session: %{id: id}}} = socket) do
+    result =
+      consume_uploaded_entry(socket, entry, fn %{path: path} ->
+        {:ok, Attachments.add(id, entry.client_name, File.read!(path))}
+      end)
+
+    case result do
+      {:ok, _file} -> {:noreply, assign(socket, pending: Attachments.pending(id))}
+      {:error, text} -> {:noreply, assign(socket, attach_error: text)}
+    end
+  end
+
+  defp uploaded(:files, _entry, socket), do: {:noreply, socket}
+
   defp join_lines(text, ""), do: text
 
   defp join_lines(text, more),
@@ -690,6 +787,7 @@ defmodule IexcatWeb.AppLive do
       memory: Projects.read_memory(project),
       transcript: Sessions.transcript(session.id),
       searches: searches(session.id),
+      pending: Attachments.pending(session.id),
       page_title: session.title
     )
     |> refresh_talk()
@@ -700,12 +798,17 @@ defmodule IexcatWeb.AppLive do
             orb_state: :idle,
             caption: nil,
             telling: nil,
+            replaying: nil,
+            saying: [],
             filter: :all,
             reading: nil,
             toast: nil,
             chat_open: false,
+            attach_error: nil,
             renaming: nil
-          ),
+          )
+          # They were meant for the other conversation.
+          |> cancel_uploads(s.assigns.uploads.files.entries),
         else: s
     end)
   end
@@ -721,7 +824,10 @@ defmodule IexcatWeb.AppLive do
       memory: "",
       transcript: [],
       searches: [],
+      pending: [],
       telling: nil,
+      replaying: nil,
+      saying: [],
       orb_state: :idle,
       caption: nil,
       renaming: nil,
@@ -734,7 +840,11 @@ defmodule IexcatWeb.AppLive do
     for search <- Searches.visible(session_id) do
       search
       |> Map.take([:id, :query, :status, :error, :inserted_at, :finished_at])
-      |> Map.merge(%{pages: Searches.pages(search.digest), empty: Searches.empty?(search.digest)})
+      |> Map.merge(%{
+        pages: Searches.pages(search.digest),
+        answer: Searches.answer(search.digest),
+        empty: Searches.empty?(search.digest)
+      })
     end
   end
 

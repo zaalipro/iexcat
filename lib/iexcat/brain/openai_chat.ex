@@ -8,6 +8,7 @@ defmodule Iexcat.Brain.OpenAIChat do
   @behaviour Iexcat.Brain
 
   alias Iexcat.Brain
+  alias Iexcat.Brain.Request
 
   @impl true
   def headers(config), do: Brain.bearer(config.api_key)
@@ -61,6 +62,9 @@ defmodule Iexcat.Brain.OpenAIChat do
   defp system(text) when text in [nil, ""], do: []
   defp system(text), do: [%{role: "system", content: text}]
 
+  defp message(%{role: :user, content: parts}) when is_list(parts),
+    do: %{role: "user", content: Enum.map(parts, &part/1)}
+
   defp message(%{role: :user, content: content}), do: %{role: "user", content: content}
 
   defp message(%{role: :assistant} = msg) do
@@ -79,6 +83,18 @@ defmodule Iexcat.Brain.OpenAIChat do
 
   defp message(%{role: :tool} = msg),
     do: %{role: "tool", tool_call_id: msg.tool_call_id, content: msg.content}
+
+  defp part(%{type: :text, text: text}), do: %{type: "text", text: text}
+
+  defp part(%{type: :image} = file),
+    do: %{type: "image_url", image_url: %{url: Request.data_url(file)}}
+
+  # OpenRouter and Meta take videos this way.
+  defp part(%{type: :video} = file),
+    do: %{type: "video_url", video_url: %{url: Request.data_url(file)}}
+
+  defp part(%{type: :pdf} = file),
+    do: %{type: "file", file: %{filename: file.name, file_data: Request.data_url(file)}}
 
   defp tool_call(call) do
     %{

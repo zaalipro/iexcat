@@ -19,6 +19,7 @@ defmodule Iexcat.Sessions.Message do
     field :compacted, :boolean, default: false
     field :web, :boolean, default: false
     belongs_to :session, Iexcat.Sessions.Session
+    has_many :attachments, Iexcat.Attachments.Attachment, preload_order: [asc: :id]
     timestamps(type: :utc_datetime_usec)
   end
 

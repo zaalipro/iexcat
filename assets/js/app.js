@@ -34,6 +34,8 @@ import {SidebarMenu} from "./sidebar_menu"
 import {VoicePreview} from "./voice_preview"
 import {Strands} from "./strands"
 import {Activity} from "./activity"
+import {Attach} from "./attach"
+import {bindSizes} from "./sizes"
 
 // Unsubmitted keys belong to their own field, not the LiveView render tree.
 const ApiKey = {
@@ -55,7 +57,7 @@ const liveSocket = new LiveSocket("/live", Socket, {
     utc_offset: -new Date().getTimezoneOffset(),
     tab: document.getElementById("side")?.dataset.tab,
   }),
-  hooks: {...colocatedHooks, Orb, Voice, AudioDevices, VoiceShortcuts, ApiKey, LiveFile, KeyOrder, SidebarMenu, VoicePreview, Strands, Activity},
+  hooks: {...colocatedHooks, Orb, Voice, AudioDevices, VoiceShortcuts, ApiKey, LiveFile, KeyOrder, SidebarMenu, VoicePreview, Strands, Activity, Attach},
 })
 
 // Show progress bar on live navigation and form submits
@@ -65,6 +67,8 @@ window.addEventListener("phx:page-loading-stop", _info => topbar.hide())
 
 // connect if there are any LiveViews on the page
 liveSocket.connect()
+
+bindSizes()
 
 // The sign-in page is not a LiveView, so its orb is started here.
 mountStaticOrbs()

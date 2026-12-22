@@ -3,6 +3,7 @@ import {MicVAD} from "@ricky0123/vad-web/dist/real-time-vad"
 import {createPlayer} from "./player"
 import {conversationOutput, openMicrophone} from "./audio_devices"
 import {bindShortcuts} from "./shortcuts"
+import {attaching} from "./attach"
 
 const THRESHOLD = {low: 0.8, normal: 0.6, high: 0.4}
 const PRE_ROLL = 15
@@ -43,7 +44,7 @@ export const Voice = {
     document.addEventListener("click", e => {
       // A pointer-focused button would eat Space, the push-to-talk key: Play would start
       // continuous recording on keyup, and a search's button would be clicked again.
-      if (e.detail > 0) e.target.closest("#orb, #pause, #mute, #device-toggle, #search-progress button, #p-transcript button")?.blur()
+      if (e.detail > 0) e.target.closest("#orb, #pause, #mute, #device-toggle, #attach, #attachments button, #search-progress button, #p-transcript button")?.blur()
       if (e.target.closest("#orb")) this.tap()
       else if (e.target.closest("#mute")) this.toggleMute()
       else if (e.target.closest("#pause")) this.toggleVoice()
@@ -51,6 +52,7 @@ export const Voice = {
       else if (e.detail > 1) return
       else if (e.target.closest("[data-cancel]")) this.searchAction("cancel_search", e.target.closest("li").dataset.id)
       else if (e.target.closest("[data-read]")) this.searchAction("read_search", e.target.closest("li").dataset.id)
+      else if (e.target.closest("[data-replay]")) this.replay(e.target.closest("[data-replay]"))
     }, {signal})
     this.el.addEventListener("submit", e => {
       if (e.target.id !== "chat-form") return
@@ -86,7 +88,7 @@ export const Voice = {
       const form = this.el.querySelector("#chat-form")
       if (form) {
         form.reset()
-        form.querySelector("button").disabled = false
+        form.querySelector("#chat-send").disabled = false
       }
       this.note("")
     } else {
@@ -114,10 +116,13 @@ export const Voice = {
 
   sendText(form) {
     const input = form.querySelector("textarea")
-    const button = form.querySelector("button")
+    const button = form.querySelector("#chat-send")
     const text = input.value.trim()
-    if (!text || button.disabled) return
-    if (this.mode && (this.mode !== "continuous" || !this.started)) {
+    // Files need no words. They are saved already, and the server adds them to the message.
+    if ((!text && !this.el.querySelector("#attachments [data-file]")) || button.disabled) return
+    if (attaching() || this.el.querySelector("#attachments [data-uploading]")) return this.note("Wait until your files are uploaded.", 6000)
+    // A message stops an answer that plays with the microphone closed. The server's idle then closes the speaker.
+    if (this.mode && this.mode !== "ptt-reply" && (this.mode !== "continuous" || !this.started)) {
       return this.note("Finish starting voice mode or push-to-talk before sending.", 6000)
     }
     this.note("")
@@ -137,18 +142,48 @@ export const Voice = {
   },
 
   // A search on the main screen or in Activity: "read_search" reads it out now, "cancel_search" removes it.
-  // Like typing, it joins the channel first, which takes the session over from another tab.
   searchAction(event, id) {
     // Before "start" the server takes voice as off: it would answer in text, which ends voice mode here.
     if (event === "read_search" && this.mode && !this.started) {
       return this.note("Finish starting voice mode before reading a result.", 6000)
     }
+    this.request(event, id)
+  },
+
+  // Like typing, it joins the channel first, which takes the session over from another tab.
+  request(event, id, onError = () => {}) {
     this.connect()
     const channel = this.channel
-    const note = text => { if (this.channel === channel) this.note(text, 6000) }
+    const failed = text => {
+      if (this.channel !== channel) return
+      onError()
+      this.note(text, 6000)
+    }
     channel.push(event, {id: Number(id)})
-      .receive("error", ({reason}) => note(reason))
-      .receive("timeout", () => note("No confirmation. Try again."))
+      .receive("error", ({reason}) => failed(reason))
+      .receive("timeout", () => failed("No confirmation. Try again."))
+  },
+
+  // The reader's play button says a saved answer again, and stops it. With voice off only the
+  // speaker is opened, as it stays for the reply after a push-to-talk: the "idle" at the end closes it.
+  async replay(button) {
+    if (button.getAttribute("aria-pressed") === "true") return this.interrupt()
+    if (this.mode && !this.started) return this.note("Finish starting voice mode before playing an answer.", 6000)
+    const id = button.dataset.replay
+    if (this.mode === "continuous") return this.request("replay", id)
+    if (!this.currentSession || this.stopping) return
+    const opened = !this.mode
+    const audio = opened ? this.openAudio("ptt-reply") : this.audio
+    if (!audio) return
+    await audio.route
+    if (this.audio !== audio || this.mode !== "ptt-reply") return
+    this.started = true
+    // Until its "thinking" arrives, an idle is of an earlier reply: see setState().
+    this.replayPushed = true
+    this.request("replay", id, () => {
+      this.replayPushed = false
+      if (this.audio === audio && (opened || this.state === "idle")) this.closeAudio()
+    })
   },
 
   tap() {
@@ -171,6 +206,12 @@ export const Voice = {
       this.note(UNMUTE_FOR_PTT, 6000)
       return
     }
+    const audio = this.openAudio(mode)
+    if (audio) this.startMic(audio)
+  },
+
+  // The speaker of a conversation in `mode`. Call it from a click or key, or the browser keeps it silent.
+  openAudio(mode) {
     this.note("")
     try {
       const ctx = new AudioContext()
@@ -185,10 +226,10 @@ export const Voice = {
       this.connect()
       ctx.resume().catch(() => {})
       this.routeSpeaker(audio)
-      this.startMic(audio)
       this.tick()
       this.syncControls()
       this.label()
+      return audio
     } catch {
       this.pause()
       this.note("Audio is unavailable in this browser.", 8000)
@@ -402,8 +443,9 @@ export const Voice = {
     this.channel = null
     channel?.leave()
     this.stopping = false
-    // No "listening" can come any more, so this idle ends a rehold too.
+    // No "listening" or "thinking" can come any more, so this idle ends a rehold or a replay too.
     this.reholdPushed = false
+    this.replayPushed = false
     this.setState("idle")
   },
 
@@ -413,6 +455,7 @@ export const Voice = {
     this.started = false
     this.reholding = false
     this.reholdPushed = false
+    this.replayPushed = false
     this.audio = null
     this.releaseMic()
     cancelAnimationFrame(this.raf)
@@ -455,11 +498,12 @@ export const Voice = {
       this.stopping = false
       // A rehold's ptt_start can cross the idle that ended the reply. The
       // server takes it from idle and answers "listening", so the hold goes on.
-      if (!joining && this.started && !this.reholdPushed) this.closeAudio()
+      if (!joining && this.started && !this.reholdPushed && !this.replayPushed) this.closeAudio()
     } else if (state === "chatting" && this.mode && !this.started) {
       this.closeAudio()
     }
     if (state === "listening" || state === "chatting") this.reholdPushed = false
+    if (state === "thinking") this.replayPushed = false
     if (state === "idle" || state === "listening") this.audio?.player.stop()
     this.playful(previous, state)
     this.syncMic()
@@ -590,7 +634,7 @@ export const Voice = {
   label() {
     const line = this.el.querySelector("#state-line")
     if (!line) return
-    const text = this.mode && !this.started ? "Getting microphone ready…"
+    const text = this.mode && this.mode !== "ptt-reply" && !this.started ? "Getting microphone ready…"
       : this.muted && this.mode === "continuous" ? "Muted" : this.playLine
     if (text) this.js().setAttribute(line, "data-say", text)
     else this.js().removeAttribute(line, "data-say")

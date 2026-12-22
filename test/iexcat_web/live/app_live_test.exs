@@ -68,7 +68,7 @@ defmodule IexcatWeb.AppLiveTest do
   test "a session offers a text composer without requiring voice setup", %{conn: conn} do
     {_project, session} = project_with_session("Chat")
     {:ok, view, _} = live(conn, ~p"/s/#{session.id}")
-    assert has_element?(view, "#chat-form textarea#chat-input[required]")
+    assert has_element?(view, "#chat-form textarea#chat-input")
     assert has_element?(view, "#chat-form #chat-send[type=submit]")
 
     send(view.pid, {:state, :chatting})
@@ -187,6 +187,27 @@ defmodule IexcatWeb.AppLiveTest do
     assert has_element?(view, "#voice-shortcuts[data-hold='']")
     render_hook(view, "reset_shortcuts", %{})
     assert has_element?(view, "#voice-shortcuts[data-hold='Space'][data-toggle='Alt+KeyV']")
+  end
+
+  test "the text size steps from the menu and from Settings, up to its ends", %{conn: conn} do
+    {_, session} = project_with_session("Size")
+    {:ok, view, _} = live(conn, ~p"/s/#{session.id}")
+    {:ok, settings, _} = live(conn, ~p"/settings")
+    assert has_element?(view, "#app[style='--text-size: 1.0']")
+
+    view |> element("#menu-text-size button[phx-value-by='1']") |> render_click()
+    assert has_element?(view, "#app[style='--text-size: 1.15']")
+    assert has_element?(settings, "#look-text-size output", "115%")
+
+    smaller = element(settings, "#look-text-size button[phx-value-by='-1']")
+    for _ <- 1..5, do: render_click(smaller)
+    assert has_element?(settings, "#look-text-size button[phx-value-by='-1'][aria-disabled=true]")
+    assert has_element?(view, "#menu-text-size output", "85%")
+
+    larger = element(settings, "#look-text-size button[phx-value-by='1']")
+    for _ <- 1..9, do: render_click(larger)
+    assert has_element?(view, "#menu-text-size button[phx-value-by='1'][aria-disabled=true]")
+    assert has_element?(view, "#app[style='--text-size: 2.0']")
   end
 
   test "rail lists projects and sessions", %{conn: conn} do
