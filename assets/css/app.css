@@ -411,7 +411,7 @@ button { cursor: pointer }
 .more .search-more > div { visibility: visible; opacity: 1 }
 #search-list .more .search-detail { display: none }
 #search-list .more .search-query { -webkit-line-clamp: none }
-.search-text { margin-top: 6px; font-size: calc(15px * var(--text-size)); line-height: 1.6; overflow-wrap: anywhere }
+.search-text { margin-top: 6px; font-size: 15px; line-height: 1.6; overflow-wrap: anywhere }
 
 /* Many searches get a line each. A screen reader still says how each is. */
 :is(.many, .chat-open .fan) .search-detail { position: absolute; width: 1px; height: 1px; clip-path: inset(50%) }
