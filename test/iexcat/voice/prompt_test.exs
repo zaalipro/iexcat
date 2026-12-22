@@ -234,38 +234,13 @@ defmodule Iexcat.Voice.PromptTest do
            ] = messages
   end
 
-  test "append_note adds to a last user message or as its own message" do
-    note = Prompt.note(~D[2026-12-21])
-    user = %{role: :user, content: "Hi."}
-    assistant = %{role: :assistant, content: "Hello.", tool_calls: []}
-    call = %{id: "call_1", name: "save_memory", arguments: %{"text" => "x"}}
-    calls = %{role: :assistant, content: "", tool_calls: [call]}
-    result = %{role: :tool, tool_call_id: "call_1", name: "save_memory", content: "Saved."}
-
-    assert Prompt.append_note([user, assistant], nil) == [user, assistant]
-
-    assert Prompt.append_note([assistant, user], note) == [
-             assistant,
-             %{user | content: "Hi.\n\n" <> note}
-           ]
-
-    assert Prompt.append_note([user, assistant], note) == [
-             user,
-             assistant,
-             %{role: :user, content: note}
-           ]
-
-    assert Prompt.append_note([user, calls, result], note) ==
-             [user, calls, result, %{role: :user, content: note}]
-
-    assert Prompt.append_note([], note) == [%{role: :user, content: note}]
-  end
-
   # A finished search isn't in progress, or the model tells the user it is
   # still running when they ask about it.
   test "the note gives the date, the searches still running and the ones to tell" do
-    today = "[Automatic note from iexcat, not said by the user] Today is 2027-01-05 (UTC)."
-    assert Prompt.note(~D[2027-01-05]) == today
+    today = "Today is 2027-01-05 (UTC)."
+
+    assert Prompt.note(~D[2027-01-05]) ==
+             "[Automatic note from iexcat, not said by the user] " <> today
 
     assert Prompt.note(~D[2027-01-05], [], []) ==
              today <>

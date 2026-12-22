@@ -46,10 +46,15 @@ defmodule Iexcat.Voice.SessionToolsTest do
     assert system(body) =~ "call save_memory in that same reply"
     refute system(body) =~ "Web search is off"
 
-    # The note follows the question, in the same user message.
-    assert %{"role" => "user", "content" => @question <> "\n\n" <> note} = last_message(body)
-    assert note =~ "Today is "
-    assert note =~ "Searches still running: none. Finished but not told to the user yet: none."
+    # The note ends the system prompt. After the user's words, it made models
+    # skip a save the user had just asked for.
+    assert last_message(body) == %{"role" => "user", "content" => @question}
+
+    assert String.ends_with?(
+             system(body),
+             "\n\n## Right now\nToday is #{Date.utc_today()} (UTC). Searches still running: " <>
+               "none. Finished but not told to the user yet: none."
+           )
   end
 
   test "search off adds the off rule and no note", %{session: session} do
@@ -62,6 +67,7 @@ defmodule Iexcat.Voice.SessionToolsTest do
     assert tool_names(body) == @memory_tools
     assert system(body) =~ "Web search is off or not set up"
     refute system(body) =~ "call web_search"
+    refute system(body) =~ "## Right now"
     assert last_message(body) == %{"role" => "user", "content" => @question}
   end
 
@@ -234,7 +240,7 @@ defmodule Iexcat.Voice.SessionToolsTest do
     assert tool_names(retry) == @memory_tools ++ @search_tools
     assert system(retry) == system(body)
     assert last_message(retry) == last_message(body)
-    assert last_message(retry)["content"] =~ "Today is "
+    assert system(retry) =~ "## Right now\nToday is "
     answer_and_end(pid, 2, "Four.")
   end
 

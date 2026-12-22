@@ -203,7 +203,7 @@ defmodule Iexcat.Voice.SessionDeliveryTest do
     # The next words join it, and it is answered before the result.
     speak_words(pid)
     assert_receive {:brain_request, 3, body}, 5_000
-    assert String.starts_with?(last_content(body), "What about trucks? Is it raining?")
+    assert last_content(body) == "What about trucks? Is it raining?"
     refute system(body) =~ @answering
     answer_and_end(pid, 3, "Trucks sell well.")
     play(pid)
@@ -725,7 +725,7 @@ defmodule Iexcat.Voice.SessionDeliveryTest do
     # follow it, in their order.
     speak_words(pid)
     assert_receive {:brain_request, 3, body}, 5_000
-    assert String.starts_with?(last_content(body), "What about trucks? Is it raining?")
+    assert last_content(body) == "What about trucks? Is it raining?"
     answer_and_end(pid, 3, "Trucks sell well.")
     play(pid)
 
@@ -737,6 +737,34 @@ defmodule Iexcat.Voice.SessionDeliveryTest do
     end
 
     assert Enum.map(search_rows(sid), & &1.status) == ["delivered", "delivered"]
+  end
+
+  # Read out as text, a result answers in the stopped question's place, as a
+  # typed message would. The next words are a message of their own: joined to
+  # the question, they would come before the answer, and the request would
+  # end with iexcat's own words.
+  @tag speech: [transcript: "Is it raining?"]
+  test "after a click with voice off, the next words follow the answer",
+       %{session: session, sid: sid} do
+    %Search{id: id} = ready(sid, @car)
+    pid = start_voice(session, gap_ms: 60_000)
+    ask(pid, 1, @trucks)
+    SessionServer.client(pid, :pause)
+    assert_receive {:brain_closed, 1}, 5_000
+    assert_receive {:session_event, {:state, :idle}}, 5_000
+    assert %{pending_user: %{content: @trucks}} = :sys.get_state(pid)
+
+    assert SessionServer.read_search(pid, id) == :ok
+    assert_receive {:brain_request, 2, body}, 5_000
+    assert_reads_out(body, @car)
+    answer_and_end(pid, 2, @toyota)
+
+    voice_on(pid)
+    speak_words(pid)
+    assert_receive {:brain_request, 3, body}, 5_000
+    assert last_content(body) == "Is it raining?"
+    assert Enum.map(rows(sid, "user"), & &1.content) == [@trucks, "Is it raining?"]
+    answer_and_end(pid, 3, "No, it's dry.")
   end
 
   test "reading is refused while a reply runs", %{session: session, sid: sid} do
@@ -1116,7 +1144,7 @@ defmodule Iexcat.Voice.SessionDeliveryTest do
     # result follows, and then the session goes idle.
     speak_words(pid)
     assert_receive {:brain_request, 3, body}, 5_000
-    assert String.starts_with?(last_content(body), @trucks)
+    assert last_content(body) == @trucks
     answer_and_end(pid, 3, "Trucks sell well.")
     SessionServer.client(pid, {:played, first_sentence(), 0})
     assert_receive {:brain_request, 4, body}, 5_000
@@ -1161,7 +1189,7 @@ defmodule Iexcat.Voice.SessionDeliveryTest do
     # The next words join it.
     speak_words(pid)
     assert_receive {:brain_request, 2, body}, 5_000
-    assert String.starts_with?(last_content(body), "What about trucks? Is it raining?")
+    assert last_content(body) == "What about trucks? Is it raining?"
   end
 
   test "the key while a push-to-talk reply speaks stops it without going idle",
@@ -1296,6 +1324,7 @@ defmodule Iexcat.Voice.SessionDeliveryTest do
   defp assert_reads_out(body, query) do
     refute Map.has_key?(body, "tools")
     assert system(body) =~ @answering
+    refute system(body) =~ "## Right now"
     assert String.starts_with?(last_content(body), ~s(#{@notice} The search for "#{query}"))
   end
 

@@ -10,7 +10,7 @@ defmodule Iexcat.Voice.ToolsTest do
                  "number of searches run at the same time. In say, write one short sentence in " <>
                  "the user's language telling them you're searching and will report back. Don't " <>
                  "guess the result: it arrives later as an automatic notice, and you answer it " <>
-                 "then. Automatic notices and notes are not said by the user. When the user " <>
+                 "then. Automatic notices are not said by the user. When the user " <>
                  "asks about a finished search, even one you haven't told them about yet, call " <>
                  "search_details with its number, or with the numbers of all the ones they " <>
                  "ask about. " <>
@@ -76,7 +76,7 @@ defmodule Iexcat.Voice.ToolsTest do
     :ok = Sessions.compact(session.id, [], "SUMMARY-MARKER")
     session = Sessions.get_session!(session.id)
 
-    system = Prompt.system(project, session)
+    system = Prompt.system(project, session, :voice, note: "NOTE-MARKER")
 
     positions =
       for part <- [
@@ -86,7 +86,8 @@ defmodule Iexcat.Voice.ToolsTest do
             "## Memory (MEMORY.md)\n",
             "MEMORY-MARKER",
             "## Earlier in this conversation\n",
-            "SUMMARY-MARKER"
+            "SUMMARY-MARKER",
+            "## Right now\nNOTE-MARKER"
           ] do
         assert {pos, _} = :binary.match(system, part)
         pos
@@ -96,8 +97,9 @@ defmodule Iexcat.Voice.ToolsTest do
 
     {:ok, fresh} = Sessions.create_session(project.id)
 
-    assert :binary.match(Prompt.system(project, fresh), "## Earlier in this conversation") ==
-             :nomatch
+    system = Prompt.system(project, fresh)
+    refute system =~ "## Earlier in this conversation"
+    refute system =~ "## Right now"
   end
 
   # "Save 12345" came through speech recognition mixed with other words, and
@@ -110,7 +112,8 @@ defmodule Iexcat.Voice.ToolsTest do
     for rule <- [
           "call save_memory in that same reply",
           "leave out words that look misheard",
-          "their next answer is the thing to save, even if it's only a number or a word.",
+          "save their next answer as it is, even if it's only a number or a word, and don't " <>
+            "ask what it means.",
           "tell them in one short sentence exactly what you saved",
           "come from speech recognition"
         ] do
@@ -125,16 +128,15 @@ defmodule Iexcat.Voice.ToolsTest do
   # Whisper turns noise into "Thank you." and the like, and a junk line in
   # MEMORY.md would be in every later prompt. Saved lines can't be removed by
   # voice, so a correction is a new line plus an edit in the Memory tab.
-  test "prompt saves nothing when nothing clear is left and says how to correct a line",
+  test "prompt saves nothing after a thank-you and says how to correct a line",
        %{project: project} do
     {:ok, session} = Sessions.create_session(project.id)
     system = Prompt.system(project, session)
 
     for rule <- [
-          "Don't save anything when no clear fact is left to keep",
-          ~s(when the answer is only "thank you"),
+          ~s(Don't save anything when that answer is only "thank you"),
           "or when they change their mind",
-          "If nothing clear is left, ask once what to save.",
+          "If you can't make out what to save, ask once.",
           "you can't change or remove lines",
           "can be edited or deleted in the Memory tab"
         ] do

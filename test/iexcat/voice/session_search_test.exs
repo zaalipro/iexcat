@@ -147,7 +147,7 @@ defmodule Iexcat.Voice.SessionSearchTest do
 
     body = ask(pid, 2)
     # The note names the search that is still running.
-    assert List.last(body["messages"])["content"] =~
+    assert hd(body["messages"])["content"] =~
              "Searches still running: #{id} (\"#{@car}\"). Finished but not told to the user " <>
                "yet: none."
 
@@ -193,7 +193,7 @@ defmodule Iexcat.Voice.SessionSearchTest do
 
     body = ask(pid, 2)
     # The note names the search that is waiting to be read out.
-    assert List.last(body["messages"])["content"] =~
+    assert hd(body["messages"])["content"] =~
              "Searches still running: none. Finished but not told to the user yet: #{id} " <>
                "(\"#{@car}\")."
 

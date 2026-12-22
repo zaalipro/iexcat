@@ -1325,7 +1325,9 @@ defmodule Iexcat.Voice.SessionServer do
 
     case Searches.get(s.session_id, queued.id) do
       %Search{status: status} = search when status in ~w(ready failed lost) ->
-        s = %{s | settings: Settings.get()}
+        # An answer the user clicked takes a stopped question's place, as a
+        # typed message does: words joined to it would come before the answer.
+        s = %{s | settings: Settings.get(), pending_user: nil}
         {:ok, event} = Sessions.add_message(s.session_id, event_attrs(search))
 
         s
@@ -1668,23 +1670,20 @@ defmodule Iexcat.Voice.SessionServer do
   end
 
   # The request's history, read from the database: rows of tools it doesn't
-  # offer go as plain text, the searches it answers or read go in full, and
-  # the note goes last. A delivery's note goes in its notice instead, ahead
-  # of the results, so the untrusted results end the message.
-  defp history(%{delivery: %Search{}} = ctx, read) do
-    opts = [offered: ctx.offered, full: ctx.full ++ read, note: ctx.note]
+  # offer go as plain text, and the searches it answers or read go in full.
+  # A delivery's note goes in its notice, ahead of the results, so the
+  # untrusted results end the message.
+  defp history(ctx, read) do
+    opts = [offered: ctx.offered, full: ctx.full ++ read, note: ctx.delivery && ctx.note]
     Prompt.messages(ctx.session.id, opts)
   end
 
-  defp history(ctx, read) do
-    ctx.session.id
-    |> Prompt.messages(offered: ctx.offered, full: ctx.full ++ read)
-    |> Prompt.append_note(ctx.note)
-  end
-
-  # The system prompt's rules always match the tools the request sends.
+  # The system prompt's rules always match the tools the request sends. The
+  # note ends it, except a delivery's (history/2).
   defp put_tools(request, ctx, tools) do
-    opts = [tools: Enum.map(tools, & &1.name), delivery: ctx.delivery != nil]
+    delivery = ctx.delivery != nil
+    note = if delivery, do: nil, else: ctx.note
+    opts = [tools: Enum.map(tools, & &1.name), delivery: delivery, note: note]
     %{request | tools: tools, system: Prompt.system(ctx.project, ctx.session, ctx.mode, opts)}
   end
 
