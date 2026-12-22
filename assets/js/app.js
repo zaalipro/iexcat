@@ -51,11 +51,12 @@ const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute
 const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
   // The offset turns the times in Activity into this browser's. After a lost
-  // connection, `tab` keeps the side pane as it was.
+  // connection, `tab` and `unfolded` keep the side pane and the searches as they were.
   params: () => ({
     _csrf_token: csrfToken,
     utc_offset: -new Date().getTimezoneOffset(),
     tab: document.getElementById("side")?.dataset.tab,
+    unfolded: document.getElementById("app")?.dataset.unfolded,
   }),
   hooks: {...colocatedHooks, Orb, Voice, AudioDevices, VoiceShortcuts, ApiKey, LiveFile, KeyOrder, SidebarMenu, VoicePreview, Strands, Activity, Attach},
 })

@@ -7,6 +7,7 @@
       @orb_state != :idle && "live"
     ]}
     style={"--text-size: #{@settings["look"]["text_size"] / 100}"}
+    data-unfolded={Enum.join(@unfolded, " ")}
     phx-window-keydown={close_sheets()}
     phx-key="Escape"
   >
@@ -79,19 +80,19 @@
       <.phone_top project={@project} session={@session} title_rev={@title_rev} />
 
       <div class={["c-mid", @chat_open && "chat-open"]}>
-        <canvas
-          id="orb"
-          phx-hook="Orb"
-          phx-update="ignore"
-          data-state={if @orb_state == :chatting, do: :thinking, else: @orb_state}
-          data-cols="15"
-          data-cols-wide="17"
-          role="button"
-          tabindex="0"
-          aria-label="Conversation orb. Tap to start, pause or interrupt."
-        ></canvas>
-        <%= if @session do %>
-          <div class="state" id="state-line" aria-live="polite">
+        <div class="core">
+          <canvas
+            id="orb"
+            phx-hook="Orb"
+            phx-update="ignore"
+            data-state={if @orb_state == :chatting, do: :thinking, else: @orb_state}
+            data-cols="15"
+            data-cols-wide="17"
+            role="button"
+            tabindex="0"
+            aria-label="Conversation orb. Tap to start, pause or interrupt."
+          ></canvas>
+          <div :if={@session} class="state" id="state-line" aria-live="polite">
             <%= if @orb_state == :idle do %>
               <span class="wide-only">Click the orb to talk</span>
               <span class="narrow-only">Tap to talk</span>
@@ -99,6 +100,21 @@
               {state_label(@orb_state)}
             <% end %>
           </div>
+          <IexcatWeb.Activity.search_bar
+            :if={@session && @searches != []}
+            searches={@searches}
+            telling={@telling}
+            voice_off={@orb_state == :idle}
+            open={searches_open?(@searches, @unfolded)}
+          />
+        </div>
+        <%= if @session do %>
+          <IexcatWeb.Activity.search_progress
+            :if={@searches != []}
+            searches={@searches}
+            telling={@telling}
+            open={searches_open?(@searches, @unfolded)}
+          />
           <div :if={@chat_open} id="chat-thread" role="log" aria-label="Conversation messages">
             <div>
               <div
@@ -117,9 +133,22 @@
           <div
             :if={!@chat_open}
             id="caption"
-            class={["caption", @caption && @caption.role == :user && "you"]}
+            class={[
+              "caption",
+              @caption && @caption.role == :user && "you",
+              @telling && @saying != [] && "told"
+            ]}
           >
             <%= cond do %>
+              <% @telling && @saying != [] -> %>
+                <p>
+                  <span
+                    :for={{said, n} <- Enum.with_index(@saying, 1)}
+                    class={[n == length(@saying) && "now"]}
+                  >
+                    {said}
+                  </span>
+                </p>
               <% @caption -> %>
                 {@caption.text}
               <% @direction -> %>
@@ -129,13 +158,6 @@
               <% true -> %>
             <% end %>
           </div>
-          <IexcatWeb.Activity.search_progress
-            :if={@searches != []}
-            searches={@searches}
-            telling={@telling}
-            told={@saying}
-            voice_off={@orb_state == :idle}
-          />
           <p id="voice-note" class="voice-note" phx-update="ignore" role="status"></p>
         <% else %>
           <div class="empty" id="empty-state">

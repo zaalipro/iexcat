@@ -2,10 +2,11 @@ defmodule IexcatWeb.Activity do
   @moduledoc """
   What happened in the open conversation, in two places:
 
-  - `search_progress/1`, under the caption on the main screen: a glowing
-    strand for each web search that is running or waiting, woven into one bar.
-    A click unfolds a list of what each one is doing. The `Strands` hook
-    (assets/js/strands.js) draws it.
+  - `search_bar/1` and `search_progress/1`, on the main screen: the web
+    searches that are running or waiting. One is a glowing line below the orb,
+    and a click unfolds its row. Several are beside the orb, each at the end of
+    a thread that comes out of it; folded away, the threads are woven into one
+    line. The `Strands` hook (assets/js/strands.js) draws all of that.
   - `activity/1`, the Activity tab: the same searches, then one line for each
     thing said or done (`entries/2`), and a reader below with the full text of
     the chosen line. The `Activity` hook (assets/js/activity.js) adds the
@@ -34,53 +35,79 @@ defmodule IexcatWeb.Activity do
 
   attr :searches, :list, required: true, doc: "from AppLive.searches/1"
   attr :telling, :any, required: true, doc: "the id of the search being read out, or nil"
-  attr :told, :list, required: true, doc: "what was said of that answer so far, by sentence"
   attr :voice_off, :boolean, required: true
+  attr :open, :boolean, required: true
 
-  def search_progress(assigns) do
+  def search_bar(assigns) do
     {text, more} = search_line(assigns.searches, assigns.telling, assigns.voice_off)
     assigns = assign(assigns, text: text, more: more)
 
     ~H"""
+    <button
+      type="button"
+      id="search-bar"
+      class="search-bar"
+      aria-expanded={to_string(@open)}
+      aria-controls="search-list"
+      title={if @open, do: "Fold away", else: "Show more"}
+      phx-click="toggle_searches"
+      phx-remove={JS.transition("is-gone", time: 450)}
+    >
+      <span class="track"></span>
+      <span class="search-line">
+        <span :if={!@open} id="search-line">
+          <span>{@text}</span>
+          <span :if={@more}>{" · " <> @more}</span>
+        </span>
+        <span :if={@open} id="search-title">
+          {if length(@searches) == 1, do: "Web search", else: "#{length(@searches)} searches"}
+        </span>
+        <.icon name="hero-chevron-down" class="size-3" />
+      </span>
+    </button>
+    """
+  end
+
+  attr :searches, :list, required: true, doc: "from AppLive.searches/1"
+  attr :telling, :any, required: true, doc: "the id of the search being read out, or nil"
+  attr :open, :boolean, required: true
+
+  def search_progress(assigns) do
+    assigns = assign(assigns, shared: shared_words(assigns.searches))
+
+    ~H"""
     <div
       id="search-progress"
-      class="progress"
+      class={["progress", length(@searches) > 1 && "fan", @open && "open"]}
       phx-hook="Strands"
-      phx-remove={JS.transition("is-gone", time: 250)}
+      phx-remove={JS.transition("is-gone", time: 450)}
     >
-      <button
-        type="button"
-        id="search-bar"
-        class="search-bar"
-        aria-expanded="false"
-        aria-controls="search-list"
-        title="Show what each search is doing"
-        phx-click={
-          JS.toggle_class("open", to: "#search-progress")
-          |> JS.toggle_attribute({"aria-expanded", "true", "false"})
-        }
+      <ul
+        id="search-list"
+        role="list"
+        aria-label="Web searches"
+        class={[length(@searches) > 4 && "many"]}
       >
-        <span class="track"></span>
-        <span class="search-line">
-          <span id="search-line">
-            <span>{@text}</span>
-            <span :if={@more}>{" · " <> @more}</span>
-          </span>
-          <span class="search-title">
-            {if length(@searches) == 1, do: "Web search", else: "#{length(@searches)} web searches"}
-          </span>
-          <.icon name="hero-chevron-down" class="size-4" />
-        </span>
-      </button>
-      <div class="fold">
-        <ul id="search-list" role="list" aria-label="Web searches">
-          <li
-            :for={s <- @searches}
-            id={"progress-#{s.id}"}
-            data-id={s.id}
-            data-status={status(s, @telling)}
-            data-age={DateTime.diff(DateTime.utc_now(), s.inserted_at)}
-          >
+        <li
+          :for={s <- @searches}
+          id={"progress-#{s.id}"}
+          data-id={s.id}
+          data-status={status(s, @telling)}
+          data-age={DateTime.diff(DateTime.utc_now(), s.inserted_at)}
+          phx-remove={JS.transition("is-gone", time: 450)}
+        >
+          <div>
+            <span class="node">
+              <button
+                :if={waiting?(s, @telling)}
+                type="button"
+                data-read
+                title="Tell me now"
+                aria-label={"Tell me now: #{s.query}"}
+              >
+                <.icon name="hero-play-solid" class="size-3" />
+              </button>
+            </span>
             <button
               type="button"
               class="search-open"
@@ -92,45 +119,69 @@ defmodule IexcatWeb.Activity do
                 |> JS.toggle_attribute({"aria-expanded", "true", "false"})
               }
             >
-              <span class="search-query">{s.query}</span>
-              <span class="search-sub">
-                <span class="search-detail">{search_detail(s, @telling)}</span>
-                <.icon name="hero-chevron-down" class="size-3" />
+              <span class="search-query">
+                <span :for={{shared?, words} <- runs(s.query, @shared)} class={[shared? && "shared"]}>{words}</span>
               </span>
+              <span class="search-detail">{search_detail(s, @telling)}</span>
             </button>
-            <.search_actions search={s} telling={@telling} />
+            <button
+              type="button"
+              class="search-x"
+              data-cancel
+              title="Remove"
+              aria-label={"Remove: #{s.query}"}
+            >
+              <.icon name="hero-x-mark" class="size-4" />
+            </button>
             <div class="search-more" id={"more-#{s.id}"}>
-              <div>
-                <.search_text search={s} status={status(s, @telling)} told={@told} />
-              </div>
+              <div><.search_text search={s} status={status(s, @telling)} /></div>
             </div>
-            <span class="strand"></span>
-          </li>
-        </ul>
-      </div>
+          </div>
+        </li>
+      </ul>
       <canvas id="strands" phx-update="ignore" aria-hidden="true"></canvas>
     </div>
     """
   end
 
+  # Searches asked together are often the same but for a word: "best selling Kia
+  # model", "best selling Ford model". What they share is dimmed.
+  defp shared_words([_, _ | _] = searches) do
+    searches
+    |> Enum.map(&MapSet.new(words(&1.query)))
+    |> Enum.reduce(&MapSet.intersection/2)
+  end
+
+  defp shared_words(_one), do: MapSet.new()
+
+  defp words(query), do: query |> String.downcase() |> String.split()
+
+  # The query as `{shared?, words}`, a new one wherever that changes.
+  defp runs(query, shared) do
+    if Enum.all?(words(query), &(&1 in shared)) do
+      [{false, query}]
+    else
+      query
+      |> String.split()
+      |> Enum.chunk_by(&(String.downcase(&1) in shared))
+      |> Enum.map(fn [word | _] = run ->
+        {String.downcase(word) in shared, Enum.join(run, " ") <> " "}
+      end)
+    end
+  end
+
   attr :search, :map, required: true
   attr :status, :string, required: true
-  attr :told, :list, default: []
 
-  # All there is to read of a search: the answer as it is being said, with the
-  # current sentence lit, or what was found.
+  # All there is to read of a search.
   defp search_text(assigns) do
     ~H"""
-    <div :if={@status == "telling" and @told != []} class="told">
-      <p class="search-text">
-        <span :for={{said, n} <- Enum.with_index(@told, 1)} class={[n == length(@told) && "now"]}>
-          {said}
-        </span>
-      </p>
-    </div>
     <p :if={@status == "running"} class="reader-note">The pages it finds will show here.</p>
-    <p :if={@status == "ready" and @search.answer} class="search-text">{@search.answer}</p>
+    <p :if={@search.answer} class="search-text">{@search.answer}</p>
     <p :if={@search.error} class="reader-note">{@search.error}</p>
+    <p :if={@status == "ready" and !@search.answer and @search.pages == []} class="reader-note">
+      {found(@search)}
+    </p>
     <.pages pages={@search.pages} />
     """
   end
@@ -167,13 +218,17 @@ defmodule IexcatWeb.Activity do
   defp status(%{status: "lost"}, _telling), do: "failed"
   defp status(%{status: status}, _telling), do: status
 
-  # What a search is doing. The Strands hook adds the seconds while it runs.
+  # Whether it can be told: it ended, and isn't being told already.
+  defp waiting?(search, telling), do: search.status != "running" and search.id != telling
+
+  # What a search is doing, or the start of what it found. The Strands hook adds
+  # the seconds while it runs.
   defp search_detail(search, telling) do
     case status(search, telling) do
-      "telling" -> "Reading it out now"
-      "running" -> "Searching the web"
+      "telling" -> "Telling you now"
+      "running" -> "Searching"
       "failed" -> search.error || "No result"
-      "ready" -> found(search) <> sites(search.pages)
+      "ready" -> search.answer || found(search) <> sites(search.pages)
     end
   end
 
@@ -194,7 +249,7 @@ defmodule IexcatWeb.Activity do
     ~H"""
     <span class="search-actions">
       <button
-        :if={@search.status != "running" and @search.id != @telling}
+        :if={waiting?(@search, @telling)}
         type="button"
         class="search-read"
         data-read

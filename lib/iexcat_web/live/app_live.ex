@@ -8,7 +8,7 @@ defmodule IexcatWeb.AppLive do
   It follows `"project:<id>"` to refresh notes and memory when the files
   change, and `"session:<id>"` for the orb state, captions and toasts sent by
   the live session process. The session's web searches that are running or
-  waiting are a progress under the caption (`#search-progress`) and a list in
+  waiting are at the orb (`#search-progress`) and a list in
   Activity (`#searches`), read again from the database on every
   `{:searches_changed, id}` there; `{:telling, search_id}` says which one is
   being read out, and `{:replaying, message_id}` which saved answer is being
@@ -75,6 +75,8 @@ defmodule IexcatWeb.AppLive do
        memory: "",
        transcript: [],
        searches: [],
+       # What is unfolded on the main screen: "one" search, "several" or both.
+       unfolded: String.split(params["unfolded"] || "several"),
        # The files that wait for the next message.
        pending: [],
        attach_error: nil,
@@ -320,6 +322,13 @@ defmodule IexcatWeb.AppLive do
   def handle_event("toggle_panel", %{"panel" => panel}, socket) when panel in ~w(rail side) do
     :ok = Settings.toggle_panel(panel)
     {:noreply, socket}
+  end
+
+  def handle_event("toggle_searches", _params, socket) do
+    %{searches: searches, unfolded: unfolded} = socket.assigns
+    which = one_or_several(searches)
+    unfolded = if which in unfolded, do: List.delete(unfolded, which), else: [which | unfolded]
+    {:noreply, assign(socket, unfolded: unfolded)}
   end
 
   def handle_event("text_size", %{"by" => by}, socket) when by in ~w(-1 1) do
@@ -936,6 +945,11 @@ defmodule IexcatWeb.AppLive do
   defp action_label(:idle), do: "Start voice mode"
   defp action_label(:chatting), do: "Stop reply"
   defp action_label(_state), do: "Stop voice mode"
+
+  defp one_or_several([_]), do: "one"
+  defp one_or_several(_searches), do: "several"
+
+  defp searches_open?(searches, unfolded), do: one_or_several(searches) in unfolded
 
   defp state_label(:listening), do: "Listening"
   defp state_label(:thinking), do: "Thinking"

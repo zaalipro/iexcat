@@ -299,7 +299,7 @@ button { cursor: pointer }
 .dropping .drop-hint { opacity: 1; visibility: visible }
 .dropping .drop-hint [class*=hero-] { color: var(--amber); animation: drop-in 1s var(--ease) infinite alternate }
 .dropping .composer::before { opacity: 1; animation: run-around 2.4s linear infinite }
-.c-mid, .c-bot { transition: opacity .3s }
+.c-bot { transition: opacity .3s }
 .dropping .c-mid, .dropping .c-bot { opacity: .35 }
 @keyframes run-around { to { --turn: 360deg } }
 @keyframes drop-in { from { transform: translateY(-5px) } to { transform: translateY(3px) } }
@@ -326,61 +326,121 @@ button { cursor: pointer }
 .chat-message .chat-text { white-space: pre-wrap }
 .chat-message.you { background: var(--raise); padding: 8px 14px; margin-left: auto; width: fit-content; max-width: 90%; border-radius: 18px 18px 4px 18px }
 
-/* The searches under the caption (assets/js/strands.js draws them). Closed, it
-   is one woven bar with a line of text. Open, every search has its own row and
-   strand, and the orb makes room. */
-.progress { position: relative; flex: none; width: min(440px, 100%); margin-top: 2px; transition: opacity .25s, transform .25s var(--ease) }
-.progress.is-gone { opacity: 0; transform: translateY(8px) }
-@starting-style { .progress { opacity: 0; transform: translateY(8px) } }
-.progress canvas { position: absolute; left: -24px; top: -24px; pointer-events: none }
-.search-bar { display: block; width: 100%; padding: 0 8px; border: 0; border-radius: 12px; background: none; color: var(--muted); font-size: 13px; transition: color .15s }
+/* The searches (assets/js/strands.js draws them). One is a line below the orb,
+   and its row unfolds under that. Several (.fan) make the orb move aside, and a
+   thread runs from it to each question; folded, they are one woven line. */
+.core { display: contents }
+.c-mid { position: relative; container-type: inline-size; grid-template-columns: 100% 0%; transition: grid-template-columns .5s var(--ease), opacity .3s }
+.c-mid:has(.progress) { --orb: max(56px, min(320px, 72cqi, 32dvh, 100dvh - 490px)); display: grid; align-content: center; justify-items: center; padding-inline: max(22px, 50% - 320px); overflow-x: clip }
+/* A list too long for the height scrolls: its row in the grid may be shorter. */
+.c-mid:has(.progress.open:not(.is-gone)) { --orb: max(56px, min(176px, 24dvh, 100dvh - 530px)); grid-template-rows: auto minmax(0, auto) }
+.c-mid:has(.progress.fan.open:not(.is-gone)) { --orb: min(176px, 24dvh); grid-template: minmax(calc(var(--orb) + 52px), auto) / 34% 66% }
+.c-mid:has(.progress) > * { grid-column: 1 / -1 }
+.c-mid:has(.progress) > .core { grid-area: 1 / 1; display: flex; flex-direction: column; align-items: center; width: 100%; min-width: 0; white-space: nowrap }
+#orb { transition: width .5s var(--ease) }
+.center .c-mid:has(.progress) #orb { width: min(var(--orb), 100%); max-height: none; flex: none }
+.search-bar { display: flex; flex-direction: column; align-items: center; max-width: 100cqi; padding: 0 8px; border: 0; border-radius: 12px; background: none; color: var(--muted); font-size: 13px; transition: color .15s }
 .search-bar:hover { color: var(--text) }
-.search-bar .track { display: block; width: min(360px, 100%); height: 40px; margin: 0 auto; transition: height .45s var(--ease) }
-.search-line { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 26px }
+.search-bar .track { width: min(340px, 100cqi - 16px); height: 40px; transition: height .5s var(--ease) }
+.search-line { display: flex; align-items: center; justify-content: center; gap: 6px; max-width: 100%; height: 26px; transition: height .4s var(--ease), opacity .3s }
+.search-bar.is-gone { pointer-events: none }
+.search-bar.is-gone :is(.track, .search-line) { height: 0; opacity: 0 }
 .search-line [id] { display: flex; gap: 4px; min-width: 0; white-space: nowrap }
 .search-line [id] span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis }
 .search-line [id] span + span { flex: none }
-.search-line .size-4 { flex: none; transition: transform .35s var(--ease) }
-.fold { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .45s var(--ease) }
-#search-list { min-height: 0; max-height: max(84px, min(340px, calc(100dvh - 420px))); overflow: hidden; scrollbar-width: thin; visibility: hidden; opacity: 0; transition: opacity .3s, visibility .45s }
-#search-list > li { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; padding: 8px 8px 24px; font-size: 14px }
-.search-open { display: block; min-width: 0; padding: 0; border: 0; border-radius: 6px; background: none; text-align: left }
-#search-list .search-query { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; line-height: 20px; overflow-wrap: anywhere }
-.search-sub { display: flex; align-items: center; gap: 5px; color: var(--muted); font-size: 13px; line-height: 19px; transition: color .15s }
-.search-open:hover .search-sub { color: var(--text) }
-.search-sub .size-3 { flex: none; transition: transform .35s var(--ease) }
-.search-detail { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.search-line .size-3 { flex: none; transition: transform .35s var(--ease) }
+.search-bar[aria-expanded=true] .size-3 { transform: rotate(180deg) }
+.search-bar[aria-expanded=true] .track { height: 0 }
+.c-mid:has(.progress.fan.open) .track { width: 0 }
+
+/* No transform here: the canvas is placed on .c-mid. */
+.c-mid:has(.progress) > .progress { display: grid; grid-template: 0fr / minmax(0, 1fr); width: min(440px, 100cqi); min-width: 0; max-height: 100%; transition: grid-template-rows .5s var(--ease), opacity .4s }
+.c-mid:has(.progress) > .progress.open { grid-template-rows: 1fr }
+/* As wide open as folded, so the text doesn't wrap anew on the way. */
+.c-mid:has(.progress) > .progress.fan { grid-area: 1 / 2; justify-self: start; width: 66cqi }
+.c-mid:has(.progress) > .progress.is-gone { grid-template-rows: 0fr; opacity: 0; pointer-events: none }
+.progress canvas { position: absolute; left: 0; top: 0; pointer-events: none }
+#search-list { min-height: 0; max-height: max(100px, min(400px, calc(100dvh - 400px))); overflow: hidden; scrollbar-width: thin; visibility: hidden; opacity: 0; transition: opacity .3s, visibility .5s, margin .5s var(--ease) }
+.fan #search-list { padding-left: clamp(40px, 12cqi, 76px) }
+.progress.open #search-list { visibility: visible; opacity: 1; overflow-y: auto }
+#search-list > li { display: grid; grid-template: 1fr / minmax(0, 1fr); transition: grid-template-rows .4s var(--ease), opacity .3s }
+#search-list > li.is-gone { grid-template-rows: 0fr; opacity: 0; pointer-events: none }
+#search-list > li > div { position: relative; min-height: 0; padding: 7px 32px 7px 24px }
+#search-list > li.is-gone > div { overflow: hidden; padding-block: 0 }
+/* What comes grows out of nothing, and what goes shrinks back. */
+@starting-style {
+  .search-line { height: 0; opacity: 0 }
+  .c-mid:has(.progress) > .progress.open { grid-template-rows: 0fr; opacity: 0 }
+  #search-list > li { grid-template-rows: 0fr; opacity: 0 }
+}
+.search-open { display: block; width: 100%; padding: 0; border: 0; border-radius: 6px; background: none; font-size: 15px; text-align: left }
+#search-list .search-query { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; line-height: 21px; overflow-wrap: anywhere }
+.search-query .shared { color: var(--muted) }
+.search-detail { display: block; overflow: hidden; color: var(--muted); font-size: 13px; line-height: 19px; white-space: nowrap; text-overflow: ellipsis; transition: color .15s }
+.search-open:hover .search-detail { color: var(--text) }
 .search-detail[data-seconds]::after { content: ", " attr(data-seconds) " s" }
-[data-status=telling] .search-sub { color: var(--amber) }
-/* A row unfolds its full text. What is being said now is lit. */
-.search-more { grid-column: 1 / -1; display: grid; grid-template-rows: 0fr; transition: grid-template-rows .4s var(--ease) }
+#search-list [data-status=telling] .search-detail { color: var(--amber) }
+/* The others step back while one is told. */
+#search-list:has([data-status=telling]) > li:not([data-status=telling], .is-gone, .more, :hover, :focus-within) { opacity: .55 }
+#search-list .search-x { position: absolute; right: 2px; top: 4px; opacity: 0; transition: opacity .15s, color .15s, background-color .15s }
+#search-list li:hover .search-x, #search-list .search-x:focus-visible { opacity: 1 }
+
+/* The end of a thread: a dot once the answer is in, and the button to hear it. */
+.node { position: absolute; left: -13px; top: 4px; display: grid; place-items: center; width: 26px; height: 26px; color: var(--ink) }
+.node::before { content: ""; position: absolute; inset: 0; margin: auto; width: 0; height: 0; border-radius: 50%; background: var(--cream); transition: width .25s var(--ease), height .25s var(--ease), background-color .2s }
+:is([data-status=ready], [data-status=telling]) .node::before { width: 8px; height: 8px }
+[data-status=failed] .node::before { width: 8px; height: 8px; background: var(--faint) }
+[data-status=telling] .node::before { background: var(--amber); box-shadow: 0 0 10px var(--amber) }
+.node button { position: relative; display: grid; place-items: center; width: 100%; height: 100%; padding: 0 0 0 1px; border: 0; border-radius: 50%; background: none; opacity: 0; transition: opacity .15s }
+#search-list li:hover .node:has(button)::before, .node:has(:focus-visible)::before { width: 26px; height: 26px; background: var(--cream) }
+#search-list li:hover .node button, .node button:focus-visible { opacity: 1 }
+
+/* A single search has its buttons on the right, and its line below, also when
+   its text scrolls. */
+.progress.open:not(.fan, .is-gone) #search-list { margin-bottom: 20px }
+.progress:not(.fan) #search-list > li:not(.is-gone) > div { padding: 8px 72px 8px 8px }
+.progress:not(.fan) .node { left: auto; right: 36px }
+.progress:not(.fan) .node::before { width: 0; height: 0 }
+.progress:not(.fan) .node:has(button)::before { width: 26px; height: 26px; background: var(--cream) }
+.progress:not(.fan) #search-list :is(.node button, .search-x) { opacity: 1 }
+
+/* A row unfolds all there is to read of it. */
+.search-more { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .4s var(--ease) }
 .search-more > div { min-height: 0; overflow: hidden; visibility: hidden; opacity: 0; transition: opacity .3s, visibility .4s }
 .more .search-more { grid-template-rows: 1fr }
 .more .search-more > div { visibility: visible; opacity: 1 }
-.more .search-sub .size-3 { transform: rotate(180deg) }
+#search-list .more .search-detail { display: none }
 #search-list .more .search-query { -webkit-line-clamp: none }
-.search-text { margin-top: 12px; font-size: calc(15px * var(--text-size)); line-height: 1.6; overflow-wrap: anywhere }
-.told { display: flex; flex-direction: column-reverse; max-height: min(260px, 32dvh); overflow: auto; scrollbar-width: thin }
+.search-text { margin-top: 6px; font-size: calc(15px * var(--text-size)); line-height: 1.6; overflow-wrap: anywhere }
+
+/* Many searches get a line each. A screen reader still says how each is. */
+:is(.many, .chat-open .fan) .search-detail { position: absolute; width: 1px; height: 1px; clip-path: inset(50%) }
+.many .search-open { font-size: 14px }
+#search-list.many > li:not(.more) .search-query { -webkit-line-clamp: 1 }
+
+/* What is being told, with the current sentence lit. It stays at its end. */
+.caption.told { display: flex; flex-direction: column-reverse; max-width: min(46ch, 100%); min-height: 112px; max-height: max(112px, 22dvh); overflow: auto; scrollbar-width: none; font-size: calc(16px * var(--text-size)); line-height: 1.55 }
+.c-mid:has(.progress) .caption { margin-top: 16px; transition: font-size .2s var(--ease), min-height .5s var(--ease) }
+.told p { margin-bottom: auto }
 .told span { color: var(--muted); transition: color .6s, opacity .5s, filter .5s }
 .told .now { color: var(--text) }
 @starting-style { .told span { color: var(--amber); opacity: 0; filter: blur(5px) } }
-#search-list .strand { position: absolute; left: 10px; right: 10px; bottom: 10px; height: 2px }
-.progress.open .track { height: 0 }
-.search-title, .progress.open #search-line { display: none }
-.progress.open .search-title { display: block }
-.progress.open .search-line .size-4 { transform: rotate(180deg) }
-.progress.open .fold { grid-template-rows: 1fr }
-.progress.open #search-list { visibility: visible; opacity: 1; overflow-y: auto }
-#orb { transition: width .45s var(--ease) }
-.center .c-mid:has(.progress.open) #orb { width: min(132px, 20dvh); flex: none }
-.center .c-mid:has(.progress.open .more) #orb { width: min(84px, 13dvh) }
-.c-mid:not(.chat-open) #search-list:has(.more) { max-height: max(84px, min(480px, calc(100dvh - 374px))) }
-.c-mid:has(.progress.open) .caption { min-height: 0; height: 0; margin: 0; overflow: hidden }
-.center .chat-open:has(.progress.open) #orb { width: 56px }
-.chat-open #search-list { max-height: max(84px, min(240px, calc(100dvh - 500px))) }
 
-/* Tell me now and Remove, there and in Activity */
-.search-actions { display: flex; align-items: center; gap: 2px; margin-top: -3px }
+/* With the conversation in between, they are smaller and on top. */
+.center .c-mid.chat-open:has(.progress, .progress.fan.open:not(.is-gone)) { --orb: min(104px, 14dvh); grid-template-rows: auto auto minmax(0, 1fr) auto; align-content: stretch }
+.center .c-mid.chat-open:has(.fan, .progress.fan.open:not(.is-gone)) { grid-template-rows: auto minmax(0, 1fr) auto }
+.c-mid:has(.progress) > #chat-thread { align-self: stretch }
+.chat-open #search-list { max-height: max(76px, min(200px, 28dvh)) }
+
+/* No hover on a touch screen: the buttons show, and are larger. */
+@media (hover: none) {
+  #search-list .node:has(button)::before { width: 26px; height: 26px; background: var(--cream) }
+  .node button, #search-list .search-x { opacity: 1 }
+  .node button::after { content: ""; position: absolute; inset: -4px -7px }
+}
+
+/* Tell me now and Remove in Activity. The rows above have the same Remove. */
+.search-actions { display: flex; align-items: center; gap: 2px }
 .search-read, .search-x { display: grid; place-items: center; flex: none; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 50%; transition: color .15s, background-color .15s, transform .15s var(--ease) }
 .search-read { background: var(--cream); color: var(--ink) }
 .search-read:hover { transform: scale(1.08) }
@@ -389,7 +449,7 @@ button { cursor: pointer }
 .search-x:hover { color: var(--text); background: var(--line) }
 .search-read:focus-visible, .search-x:focus-visible { outline-offset: 0 }
 @media (pointer: coarse) {
-  .search-actions { gap: 6px; margin-top: -6px }
+  .search-actions { gap: 6px }
   .search-read, .search-x { width: 36px; height: 36px }
 }
 
@@ -434,7 +494,6 @@ button { cursor: pointer }
 .searches li:hover, .entry:hover { background: #1C1A19 }
 .searches li.on, .entry[aria-selected=true] { background: var(--line) }
 .searches .see { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 0 0 10px; border: 0; border-radius: 9px; background: none; text-align: left; font-size: 14px }
-.searches .search-actions { margin: 0 }
 .entries { flex: 1; min-height: 112px; overflow: auto; scrollbar-width: thin; display: flex; flex-direction: column-reverse; padding: 0 10px 8px; border-top: 1px solid var(--line) }
 .entries > div { margin-bottom: auto }
 /* The keyboard moves the chosen line, so the ring is on that line. */
@@ -743,7 +802,8 @@ button { cursor: pointer }
   #chat-thread { margin: 4px 0 10px }
   #device-panel { max-height: calc(100dvh - 180px) }
   .center:has(.chat-form) .c-mid:not(.chat-open) #orb { width: min(30dvh, max(42px, calc(100dvh - 310px))); max-height: none }
-  .caption { min-height: 0; max-height: 3em; overflow: auto; margin-top: 2px }
+  .caption, .caption.told { min-height: 0; max-height: 3.2em; overflow: auto; margin-top: 2px }
+  .c-mid:has(.progress) .caption { margin-top: 4px }
   .search-bar .track { height: 24px }
   .entries { min-height: 60px }
   .voice-note { min-height: 0; max-height: 3em; overflow: auto }

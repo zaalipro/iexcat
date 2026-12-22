@@ -44,7 +44,7 @@ export const Voice = {
     document.addEventListener("click", e => {
       // A pointer-focused button would eat Space, the push-to-talk key: Play would start
       // continuous recording on keyup, and a search's button would be clicked again.
-      if (e.detail > 0) e.target.closest("#orb, #pause, #mute, #device-toggle, #attach, #attachments button, #search-progress button, #p-transcript button")?.blur()
+      if (e.detail > 0) e.target.closest("#orb, #pause, #mute, #device-toggle, #attach, #attachments button, #search-bar, #search-progress button, #p-transcript button")?.blur()
       if (e.target.closest("#orb")) this.tap()
       else if (e.target.closest("#mute")) this.toggleMute()
       else if (e.target.closest("#pause")) this.toggleVoice()

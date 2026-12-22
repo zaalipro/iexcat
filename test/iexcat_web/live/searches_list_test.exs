@@ -1,7 +1,7 @@
 defmodule IexcatWeb.SearchesListTest do
   @moduledoc """
-  The session's web searches: the progress on the main screen
-  (`#search-progress`) and the list in Activity (`#searches`). Rows are read from the database when a
+  The session's web searches: at the orb on the main screen (`#search-bar`,
+  `#search-progress`) and the list in Activity (`#searches`). Rows are read from the database when a
   session opens, then on its `searches_changed` broadcasts. Tell me now and ×
   go over the voice channel (voice_channel_test.exs).
   """
@@ -76,6 +76,7 @@ defmodule IexcatWeb.SearchesListTest do
     failed(sid, @tower)
     ready(sid, @bridge)
     _ = :sys.get_state(view.pid)
+    fold(view)
     assert line(view) == "2 ready, 1 failed · turn on voice to hear them"
 
     # While one still runs, the counts have the line to themselves.
@@ -114,10 +115,56 @@ defmodule IexcatWeb.SearchesListTest do
     ready(sid, @train)
     Searches.start(sid, @tower)
     broadcast(sid, {:telling, told.id})
+    fold(view)
     assert line(view) == "#{@car} · 1 ready, 1 searching"
   end
 
-  test "the bar unfolds a row for each search", %{conn: conn, sid: sid} do
+  test "one search is a line below the orb, several are threads", %{conn: conn, sid: sid} do
+    first = ready(sid, @car)
+    {:ok, view, _html} = live(conn, ~p"/s/#{sid}")
+    assert has_element?(view, "#search-progress:not(.fan):not(.open)")
+    assert has_element?(view, "#search-bar[aria-expanded=false] #search-line")
+
+    fold(view)
+    assert has_element?(view, "#search-progress.open:not(.fan)")
+    assert has_element?(view, "#search-bar[aria-expanded=true] #search-title", "Web search")
+
+    second = Searches.start(sid, @train)
+    _ = :sys.get_state(view.pid)
+    assert has_element?(view, "#search-progress.fan.open")
+    assert has_element?(view, "#search-title", "2 searches")
+
+    assert has_element?(view, "#app[data-unfolded='one several']")
+
+    # Each keeps how it was left.
+    fold(view)
+    assert has_element?(view, "#search-progress.fan:not(.open)")
+    Searches.delivered(first)
+    _ = :sys.get_state(view.pid)
+    assert has_element?(view, "#search-progress.open:not(.fan) #progress-#{second.id}")
+
+    # Also after a lost connection: the browser sends what was unfolded.
+    assert has_element?(view, "#app[data-unfolded=one]")
+    {:ok, view, _html} = conn |> put_connect_params(%{"unfolded" => "one"}) |> live(~p"/s/#{sid}")
+    assert has_element?(view, "#search-progress.open:not(.fan)")
+  end
+
+  test "the words that all searches share step back", %{conn: conn, sid: sid} do
+    for car <- ["Kia", "Ford"], do: Searches.start(sid, "best selling #{car} model")
+    {:ok, view, _html} = live(conn, ~p"/s/#{sid}")
+
+    assert has_element?(view, "#search-list .search-query", ~r/best selling Kia model/)
+    assert has_element?(view, "#search-list .shared", "best selling")
+    refute has_element?(view, "#search-list .shared", "Kia")
+
+    # Not when nothing would be left, nor for a single one.
+    for search <- Searches.visible(sid), do: Searches.cancel(search)
+    for _twice <- 1..2, do: Searches.start(sid, @car)
+    _ = :sys.get_state(view.pid)
+    refute has_element?(view, "#search-list .shared")
+  end
+
+  test "each search has a row with what it is doing", %{conn: conn, sid: sid} do
     pages =
       "1. One (https://www.a.example/1)\n\n2. Two (https://b.example/2)\n\n3. Three (https://a.example/3)"
 
@@ -128,7 +175,13 @@ defmodule IexcatWeb.SearchesListTest do
     ready =
       Searches.finish(Searches.start(sid, @train), {:ok, %{provider: "tavily", digest: pages}})
 
-    answer = ready(sid, @tower)
+    bare = ready(sid, @tower)
+
+    answered =
+      Searches.finish(
+        Searches.start(sid, @tower),
+        {:ok, %{provider: "tavily", digest: "Answer: The Burj Khalifa.\n\n" <> pages}}
+      )
 
     nothing =
       Searches.finish(
@@ -139,13 +192,15 @@ defmodule IexcatWeb.SearchesListTest do
     failed = failed(sid, @tower)
 
     {:ok, view, _html} = live(conn, ~p"/s/#{sid}")
-    assert has_element?(view, "#search-bar[aria-expanded=false][aria-controls=search-list]")
-    assert has_element?(view, "#search-bar[phx-click*=toggle_class]")
+    assert has_element?(view, "#search-bar[aria-expanded=true][aria-controls=search-list]")
+    # So many get a line each.
+    assert has_element?(view, "#search-list.many")
 
     for {search, status, detail} <- [
-          {running, "running", "Searching the web"},
+          {running, "running", "Searching"},
           {ready, "ready", "Found 3 pages: a.example, b.example"},
-          {answer, "ready", "Found an answer"},
+          {bare, "ready", "Found an answer"},
+          {answered, "ready", "The Burj Khalifa."},
           {nothing, "ready", "Nothing found"},
           {failed, "failed", "Tavily: out of credits."},
           {lost, "failed", "It was cut off by a restart; ask again."}
@@ -160,16 +215,18 @@ defmodule IexcatWeb.SearchesListTest do
     # A row unfolds what was found, or why nothing was.
     assert has_element?(view, "#progress-#{ready.id} .search-open[phx-click*=toggle_class]")
     assert has_element?(view, "#more-#{ready.id} a[href='https://b.example/2']", "Two")
+    assert has_element?(view, "#more-#{answered.id} .search-text", "The Burj Khalifa.")
     assert has_element?(view, "#more-#{failed.id}", "Tavily: out of credits.")
+    assert has_element?(view, "#more-#{nothing.id}", "Nothing found")
 
-    # While it is read out, that is what was said so far, the last sentence lit.
+    # What is said of it is below, the last sentence lit.
     broadcast(sid, {:telling, ready.id})
     broadcast(sid, {:caption, :assistant, "It is fast.", true})
     broadcast(sid, {:caption, :assistant, "Very fast.", true})
-    assert has_element?(view, "#more-#{ready.id} .told", ~r/It is fast\.\s+Very fast\./)
-    assert has_element?(view, "#more-#{ready.id} .told .now", "Very fast.")
+    assert has_element?(view, "#caption.told", ~r/It is fast\.\s+Very fast\./)
+    assert has_element?(view, "#caption.told .now", "Very fast.")
     row = "#progress-#{ready.id}[data-status=telling]"
-    assert has_element?(view, "#{row} .search-detail", "Reading it out now")
+    assert has_element?(view, "#{row} .search-detail", "Telling you now")
     refute has_element?(view, "#{row} [data-read]")
   end
 
@@ -259,6 +316,8 @@ defmodule IexcatWeb.SearchesListTest do
 
   defp broadcast(sid, message),
     do: Phoenix.PubSub.broadcast(Iexcat.PubSub, "session:#{sid}", message)
+
+  defp fold(view), do: view |> element("#search-bar") |> render_click()
 
   defp line(view) do
     view
