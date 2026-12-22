@@ -12,7 +12,7 @@ defmodule Iexcat.Voice.MouthTest do
     :ok = Settings.put(["mouth", "provider"], "groq")
     :ok = Settings.put_secret("groq", "test-groq")
     :ok = Settings.put_secret("elevenlabs", "test-eleven")
-    :ok = Settings.add_backup_key("elevenlabs", "test-backup")
+    :ok = Settings.add_key("elevenlabs", "test-backup")
     settings = Mouth.with_keys(Settings.get())
 
     assert settings["mouth"]["keys"] == %{

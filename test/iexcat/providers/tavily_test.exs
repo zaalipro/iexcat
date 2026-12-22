@@ -1,8 +1,7 @@
 defmodule Iexcat.Providers.TavilyTest do
-  # Not async: Iexcat.Mcp caches which protocol each URL speaks node-wide.
-  use ExUnit.Case
+  use ExUnit.Case, async: true
 
-  alias Iexcat.{Mcp, ProviderError}
+  alias Iexcat.ProviderError
   alias Iexcat.Providers.Tavily
   alias Test.{FakeHttp, FakeMcp}
 
@@ -16,7 +15,10 @@ defmodule Iexcat.Providers.TavilyTest do
   ]
 
   test "search maps the answer and each result's title, url and snippet" do
-    url = mcp(result: fn _args -> {:ok, FakeMcp.tavily_payload("The Toyota RAV4.", @results)} end)
+    url =
+      FakeMcp.start(:mcp,
+        result: fn _args -> {:ok, FakeMcp.tavily_payload("The Toyota RAV4.", @results)} end
+      )
 
     assert Tavily.search(url, "t", "best-selling car") ==
              {:ok,
@@ -60,14 +62,12 @@ defmodule Iexcat.Providers.TavilyTest do
         {200, [{"content-type", "application/json"}], body}
       end)
 
-    Mcp.forget(url)
-
     assert {:ok, %{answer: "The Toyota RAV4.", results: [%{snippet: "The RAV4 led."}, _]}} =
              Tavily.search(url, "t", "best-selling car")
   end
 
   test "check is ready when the server offers tavily_search" do
-    assert {:ok, :ready} = Tavily.check(mcp([]), "t")
+    assert {:ok, :ready} = Tavily.check(FakeMcp.start(:mcp, []), "t")
   end
 
   test "a server without tavily_search is :not_found" do
@@ -76,13 +76,6 @@ defmodule Iexcat.Providers.TavilyTest do
               provider: :tavily,
               kind: :not_found,
               detail: "tavily_search isn't offered by this server"
-            }} = Tavily.check(mcp(tools: ["tavily_extract"]), "t")
-  end
-
-  # Ports are reused between tests, so forget what this URL spoke before.
-  defp mcp(opts) do
-    url = FakeMcp.start(:mcp, opts)
-    Mcp.forget(url)
-    url
+            }} = Tavily.check(FakeMcp.start(:mcp, tools: ["tavily_extract"]), "t")
   end
 end

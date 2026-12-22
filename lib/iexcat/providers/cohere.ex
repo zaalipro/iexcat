@@ -4,8 +4,8 @@ defmodule Iexcat.Providers.Cohere do
   text to speech, so it is an Ears provider only.
 
   Transcription requires `language`: nil or "" (detect automatically) is sent
-  as `auto`, which only the 2.0 models accept. A code Cohere can't transcribe
-  (Georgian, Russian) is refused here, without a request.
+  as `auto`, which only the 2.0 models accept. Settings
+  doesn't offer the languages Cohere can't transcribe (Georgian, Russian).
 
   The key check reads `valid`: Cohere answers a bad key with HTTP 200 and
   `{"valid": false}`, not a 401.
@@ -42,27 +42,17 @@ defmodule Iexcat.Providers.Cohere do
   @spec transcribe(String.t(), binary(), String.t(), String.t() | nil) ::
           {:ok, String.t()} | {:error, ProviderError.t()}
   def transcribe(key, wav, model, language) do
-    if supported_language?(language) do
-      fields = [
-        model: model,
-        language: if(language in [nil, ""], do: "auto", else: language),
-        # Cohere expects the file as the last form part.
-        file: {wav, filename: "audio.wav", content_type: "audio/wav"}
-      ]
+    fields = [
+      model: model,
+      language: if(language in [nil, ""], do: "auto", else: language),
+      # Cohere expects the file as the last form part.
+      file: {wav, filename: "audio.wav", content_type: "audio/wav"}
+    ]
 
-      case request(key, method: :post, url: "/v2/audio/transcriptions", form_multipart: fields) do
-        {:ok, %{"text" => text}} when is_binary(text) -> {:ok, String.trim(text)}
-        {:ok, _} -> unexpected("unexpected transcription response")
-        {:error, _} = error -> error
-      end
-    else
-      {:error,
-       %ProviderError{
-         provider: :cohere,
-         kind: :bad_request,
-         detail:
-           ~s|it can't transcribe language "#{language}". Choose another language or Ears provider in Settings.|
-       }}
+    case request(key, method: :post, url: "/v2/audio/transcriptions", form_multipart: fields) do
+      {:ok, %{"text" => text}} when is_binary(text) -> {:ok, String.trim(text)}
+      {:ok, _} -> unexpected("unexpected transcription response")
+      {:error, _} = error -> error
     end
   end
 

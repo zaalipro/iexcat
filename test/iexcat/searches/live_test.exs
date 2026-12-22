@@ -3,7 +3,7 @@ defmodule Iexcat.Searches.LiveTest do
   # (test/test_helper.exs): :tavily_mcp needs TAVILY_MCP_URL and
   # TAVILY_HIKARI_TOKEN, :brave needs BRAVE_API_KEY. The snapshot is built
   # from them alone, so the stored settings play no part.
-  # Not async: Keys and Iexcat.Mcp remember things node-wide.
+  # Not async: Keys remembers things node-wide.
   use ExUnit.Case
 
   alias Iexcat.Searches.Runner

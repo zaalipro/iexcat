@@ -380,12 +380,11 @@ button { cursor: pointer }
   .settings-panel .kbars::before, .settings-panel .kbars[data-drag]::before { transition: none }
 }
 /* Web search: the Tavily entry pasted from ~/.claude.json (JSON, so set in
-   monospace), or a URL and a token; once saved, the server's host. */
+   monospace); once saved, the server's host. */
 .settings-panel .tv-paste textarea.inp { min-height: 136px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; line-height: 1.5; tab-size: 2 }
 .settings-panel .tv-actions { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-top: 8px }
 .settings-panel .tv-actions .hint { flex: 1; min-width: 0; margin-top: 2px }
 .settings-panel .tv-actions .btn { flex: none }
-.settings-panel .tv-manual .fieldset { min-width: 0; margin: 0 }
 .settings-panel .tv-server { display: flex; align-items: center; gap: 8px; min-height: 44px; margin-bottom: 8px; padding: 5px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--ink); color: var(--muted) }
 .settings-panel .tv-server p { flex: 1; min-width: 0; overflow: hidden; color: var(--text); font-size: 14px; text-overflow: ellipsis; white-space: nowrap }
 .settings-panel .tv-server .link-btn { flex: none; color: var(--muted) }

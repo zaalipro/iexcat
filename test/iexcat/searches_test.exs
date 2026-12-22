@@ -1,6 +1,8 @@
 defmodule Iexcat.SearchesTest do
   use Iexcat.DataCase
 
+  import Test.SessionHelpers, only: [flush_changes: 0, ready: 2]
+
   alias Iexcat.{Projects, Searches, Sessions}
 
   @lost "It was cut off by a restart; ask again."
@@ -15,48 +17,9 @@ defmodule Iexcat.SearchesTest do
 
   defp ids(rows), do: Enum.map(rows, & &1.id)
 
-  defp ready(sid, query) do
-    sid
-    |> Searches.start(query)
-    |> Searches.finish({:ok, %{provider: "tavily", digest: "About #{query}."}})
-  end
-
-  defp add_event(sid, search_id, query) do
-    {:ok, event} =
-      Sessions.add_message(sid, %{
-        role: "event",
-        tool_name: "web_search",
-        tool_args: %{"query" => query, "search_id" => search_id, "failed" => false},
-        content: "About #{query}."
-      })
-
-    event
-  end
-
-  # Two event rows that name no search: one without a search_id, one with a null one.
-  defp add_events_without_search(sid) do
-    for args <- [%{"query" => "no id"}, %{"query" => "null id", "search_id" => nil}] do
-      {:ok, _event} =
-        Sessions.add_message(sid, %{
-          role: "event",
-          tool_name: "web_search",
-          tool_args: args,
-          content: "About nothing."
-        })
-    end
-  end
-
-  defp flush_changes do
-    receive do
-      {:searches_changed, _} -> flush_changes()
-    after
-      0 -> :ok
-    end
-  end
-
   test "start, finish and queue order", %{sid: sid} do
     a = Searches.start(sid, "best-selling car")
-    assert %{status: "running", query: "best-selling car", brain_errors: 0, finished_at: nil} = a
+    assert %{status: "running", query: "best-selling car", finished_at: nil} = a
     assert_receive {:searches_changed, ^sid}
 
     b = Searches.start(sid, "tallest tower")
@@ -95,38 +58,6 @@ defmodule Iexcat.SearchesTest do
 
     assert ids(Searches.visible(sid)) == [lost.id, running.id, ready.id, failed.id]
     assert ids(Searches.queue(sid)) == [lost.id, ready.id, failed.id]
-  end
-
-  test "a second brain error fails the search", %{sid: sid} do
-    search = ready(sid, "best-selling car")
-    flush_changes()
-
-    once = Searches.brain_error(search)
-    assert %{brain_errors: 1, status: "ready", error: nil} = once
-    assert_receive {:searches_changed, ^sid}
-
-    twice = Searches.brain_error(once)
-
-    assert %{brain_errors: 2, status: "failed", error: "Its results couldn't be read out."} =
-             twice
-
-    assert %{brain_errors: 2, status: "failed"} = Searches.get(sid, search.id)
-    # It stays queued, now as a failure notice.
-    assert ids(Searches.queue(sid)) == [search.id]
-  end
-
-  # Their own text says what to do next (top up, fix the key, ask again).
-  test "brain errors keep a failed or lost search's own failure text", %{sid: sid} do
-    failed = sid |> Searches.start("broken") |> Searches.finish({:error, "Brave: bad key."})
-    lost = Searches.start(sid, "cut off")
-    :ok = Searches.lose_running(sid)
-    lost = Searches.get(sid, lost.id)
-
-    for {search, status, error} <- [{failed, "failed", "Brave: bad key."}, {lost, "lost", @lost}] do
-      twice = search |> Searches.brain_error() |> Searches.brain_error()
-      assert %{brain_errors: 2, status: ^status, error: ^error} = twice
-      assert %{brain_errors: 2, status: ^status, error: ^error} = Searches.get(sid, search.id)
-    end
   end
 
   test "get is scoped to the session", %{sid: sid, other: other} do
@@ -178,58 +109,19 @@ defmodule Iexcat.SearchesTest do
     refute_received {:searches_changed, _}
   end
 
-  test "delete_undelivered_events keeps events of delivered searches",
-       %{sid: sid, other: other} do
-    heard = sid |> ready("heard") |> Searches.delivered()
-    # Left by a crash during its delivery: the answer was never heard.
-    unheard = ready(sid, "unheard")
-    dropped = sid |> ready("dropped") |> Searches.cancel()
-    {:ok, user} = Sessions.add_message(sid, %{role: "user", content: "what did you find?"})
-    kept = add_event(sid, heard.id, heard.query)
-    _ = add_event(sid, unheard.id, unheard.query)
-    _ = add_event(sid, dropped.id, dropped.query)
-    _gone = add_event(sid, dropped.id + 1_000, "no longer exists")
-    elsewhere = add_event(other, ready(other, "elsewhere").id, "elsewhere")
-
-    assert Searches.delete_undelivered_events(sid) == :ok
-    assert ids(Sessions.transcript(sid)) == [user.id, kept.id]
-    assert ids(Sessions.transcript(other)) == [elsewhere.id]
-    # The search stays queued, so its answer is delivered again.
-    assert ids(Searches.queue(sid)) == [unheard.id]
-  end
-
-  test "delete_undelivered_events deletes event rows that name no search", %{sid: sid} do
-    # While no search of the session is delivered.
-    add_events_without_search(sid)
-    assert Searches.delete_undelivered_events(sid) == :ok
-    assert Sessions.transcript(sid) == []
-
-    # Once one is.
-    heard = sid |> ready("heard") |> Searches.delivered()
-    kept = add_event(sid, heard.id, heard.query)
-    add_events_without_search(sid)
-    assert Searches.delete_undelivered_events(sid) == :ok
-    assert ids(Sessions.transcript(sid)) == [kept.id]
-  end
-
-  test "clean_query and normalize" do
+  test "clean_query" do
     assert Searches.clean_query("  Best\n selling\tcar ") == "Best selling car"
     assert Searches.clean_query(String.duplicate("a", 450)) == String.duplicate("a", 400)
-    assert Searches.normalize("  Best\n selling\tcar ") == "best selling car"
-    # The model sees a query's double quotes as single ones; both are one key.
-    assert Searches.normalize(~s(Best "Selling" car)) == "best 'selling' car"
-    assert Searches.clean_query(~s(Best "Selling" car)) == ~s(Best "Selling" car)
 
     for term <- [nil, %{}, ["a"], true], do: assert(Searches.clean_query(term) == "")
 
     assert Searches.clean_query(42) == "42"
-    assert Searches.normalize(nil) == ""
 
     # Quotes and emoji stay; the cap counts characters, not bytes.
     assert Searches.clean_query(~s(the "best"\r\n\r\n car 🚗)) == ~s(the "best" car 🚗)
     assert String.length(Searches.clean_query(String.duplicate("🚗", 450))) == 400
     # Non-breaking spaces are whitespace too, and invalid UTF-8 doesn't raise.
-    assert Searches.normalize("Meilleure\u202Fvoiture\u00A0?") == "meilleure voiture ?"
+    assert Searches.clean_query("Meilleure\u202Fvoiture\u00A0?") == "Meilleure voiture ?"
     assert Searches.clean_query(<<"car ", 255>>) == "car \uFFFD"
     assert Searches.clean_query(" \n\t ") == ""
   end

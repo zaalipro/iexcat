@@ -16,7 +16,6 @@ defmodule IexcatWeb.SettingsKeysTest do
   @a "sk_test_key_a_0000aaaa"
   @b "sk_test_key_b_0000bbbb"
   @c "sk_test_key_c_0000cccc"
-  @stale "Your keys changed; here is the current order."
 
   setup %{conn: conn} do
     :ets.delete(Keys, "brain")
@@ -26,7 +25,7 @@ defmodule IexcatWeb.SettingsKeysTest do
   defp save_brain_keys(keys) do
     [main | backups] = keys
     :ok = Settings.put_secret("brain", main)
-    for key <- backups, do: :ok = Settings.add_backup_key("brain", key)
+    for key <- backups, do: :ok = Settings.add_key("brain", key)
     Settings.key_list("brain")
   end
 
@@ -39,7 +38,7 @@ defmodule IexcatWeb.SettingsKeysTest do
     |> LazyHTML.attribute("id")
   end
 
-  defp ids(list, name), do: Enum.map(list.keys, &"#{name}-key-#{&1.id}")
+  defp ids(list, name), do: Enum.map(list, &"#{name}-key-#{&1.id}")
 
   # The values the button at `selector` sends if clicked now, to replay it
   # after the page has changed.
@@ -136,14 +135,13 @@ defmodule IexcatWeb.SettingsKeysTest do
     end
   end
 
-  defp reorder(view, order, version) do
+  # Sends bar ids as the hook does: each bar's data-key.
+  defp reorder(view, bars) do
+    ids = Enum.map(bars, &String.replace_prefix(&1, "brain-key-", ""))
+
     view
     |> element("#brain-keys")
-    |> render_hook("reorder_keys", %{
-      "provider" => "brain",
-      "order" => order,
-      "version" => version
-    })
+    |> render_hook("reorder_keys", %{"provider" => "brain", "ids" => ids})
   end
 
   test "saved keys are bars in the order they are tried, each with its status inside", %{
@@ -154,9 +152,9 @@ defmodule IexcatWeb.SettingsKeysTest do
 
     assert bar_ids(view, "brain") == ids(list, "brain")
 
-    for {%{id: id, masked: masked}, i} <- Enum.with_index(list.keys) do
+    for {%{id: id, masked: masked}, i} <- Enum.with_index(list) do
       bar = "#brain-key-#{id}"
-      assert has_element?(view, "#{bar}[data-pos='#{i}'] .kb-key", masked)
+      assert has_element?(view, "#{bar}[data-pos='#{i}'][data-key='#{id}'] .kb-key", masked)
       assert has_element?(view, "#{bar} #brain-key-#{id}-status.off", "Not checked yet.")
       assert has_element?(view, "#{bar} #brain-key-#{id}-status[title='Not checked yet.']")
       assert has_element?(view, "#{bar} #brain-key-#{id}-remove", "Remove")
@@ -169,25 +167,20 @@ defmodule IexcatWeb.SettingsKeysTest do
              )
     end
 
-    # KeyOrder sends data-provider and data-version with each move; role=list
-    # keeps the list a list in Safari despite list-style: none.
-    assert has_element?(
-             view,
-             "ol#brain-keys[role=list][phx-hook=KeyOrder][data-provider=brain]" <>
-               "[data-version='#{list.version}']"
-           )
+    # KeyOrder sends data-provider with each move; role=list keeps the list a
+    # list in Safari despite list-style: none.
+    assert has_element?(view, "ol#brain-keys[role=list][phx-hook=KeyOrder][data-provider=brain]")
 
     assert has_element?(view, "#brain-keys-hint", "Drag to set the order keys are tried in.")
     # The arrow keys are on screen for sighted keyboard users too.
     assert has_element?(view, "#brain-keys-hint", "up or down arrow")
     refute has_element?(view, "#brain-keys-hint .sr-only")
     assert has_element?(view, "#brain-keys-live[aria-live=polite][phx-update=ignore]")
-    refute has_element?(view, "#brain-key-form")
-    refute has_element?(view, ".bk-row, [id^=brain-backup-0]")
+    assert has_element?(view, "#brain-key-form")
   end
 
   test "a single key has no handle to drag", %{conn: conn} do
-    %{keys: [%{id: id}]} = save_brain_keys([@a])
+    [%{id: id}] = save_brain_keys([@a])
     {:ok, view, _} = live(conn, ~p"/settings")
 
     assert has_element?(view, "#brain-key-#{id} .kb-key", "sk_••••aaaa")
@@ -207,86 +200,36 @@ defmodule IexcatWeb.SettingsKeysTest do
 
     assert_statuses(view, [a, b, c], c)
 
-    reorder(view, [2, 0, 1], list.version)
-    assert_reply(view, %{ok: true})
+    reorder(view, [c, a, b])
 
     assert Settings.keys("brain") == [@c, @a, @b]
-    assert Settings.get_secret("brain") == @c
+    assert hd(Settings.keys("brain")) == @c
     assert bar_ids(view, "brain") == [c, a, b]
     assert_statuses(view, [c, a, b], c)
     refute_receive {:brain_request, _}, 200
 
     refute has_element?(view, "#brain-keys .kb-stat", "Checking")
-    assert has_element?(view, "#brain-keys[data-version='#{Settings.key_list("brain").version}']")
-    refute has_element?(view, "#brain-keys-note")
-
-    # Another device reorders: the statuses move along, still with no re-check.
-    :ok = Settings.reorder_keys("brain", [1, 2, 0], Settings.key_list("brain").version)
-    _ = :sys.get_state(view.pid)
-
-    assert bar_ids(view, "brain") == [a, b, c]
-    assert_statuses(view, [a, b, c], c)
-    refute_receive {:brain_request, _}, 200
   end
 
-  # The other device's change is written without a broadcast, so only the
-  # refusal itself can show this page the current list.
-  test "a refused reorder shows the current list, and a key added meanwhile is still checked",
-       %{conn: conn} do
+  test "keys changed on another device are shown and checked", %{conn: conn} do
     :ok = Settings.put(["brain", "base_url"], picky_brain())
-    list = save_brain_keys([@a, @b])
+    [a, b] = ids(save_brain_keys([@a, @b]), "brain")
     {:ok, view, _} = live(conn, ~p"/settings")
     render_async(view)
-    [a, b] = ids(list, "brain")
 
     save_unannounced("brain", [@c, @a, @b])
-    current = Settings.key_list("brain")
-    [c, ^a, ^b] = ids(current, "brain")
+    [c, ^a, ^b] = ids(Settings.key_list("brain"), "brain")
     assert bar_ids(view, "brain") == [a, b]
 
-    reorder(view, [1, 0], list.version)
-    assert_reply(view, %{ok: false})
+    # A move sent before the other device's change shows keeps the new key.
+    reorder(view, [b, a])
+    assert bar_ids(view, "brain") == [b, a, c]
+    assert Settings.keys("brain") == [@b, @a, @c]
 
-    assert has_element?(view, "#brain-keys-note[role=status]", @stale)
-    assert bar_ids(view, "brain") == [c, a, b]
-    assert has_element?(view, "#brain-keys[data-version='#{current.version}']")
-    assert Settings.keys("brain") == [@c, @a, @b]
-
-    # The other device's broadcast lands after this page already lists the
-    # new key; it is checked all the same.
     send(view.pid, {:secrets_changed, "brain", self()})
     _ = :sys.get_state(view.pid)
     render_async(view)
-    assert_statuses(view, [c, a, b], c)
-  end
-
-  test "a reorder of a list that changed since is refused with a note", %{conn: conn} do
-    list = save_brain_keys([@a, @b, @c])
-    {:ok, view, _} = live(conn, ~p"/settings")
-    [a, b, c] = ids(list, "brain")
-
-    # Another device moves the last key to the top.
-    :ok = Settings.reorder_keys("brain", [2, 0, 1], list.version)
-    _ = :sys.get_state(view.pid)
-    assert bar_ids(view, "brain") == [c, a, b]
-
-    reorder(view, [1, 0, 2], list.version)
-    assert_reply(view, %{ok: false})
-
-    assert has_element?(view, "#brain-keys-note[role=status]", @stale)
-    assert Settings.keys("brain") == [@c, @a, @b]
-    assert bar_ids(view, "brain") == [c, a, b]
-
-    # Not a reordering of the current list.
-    reorder(view, [0, 0, 1], Settings.key_list("brain").version)
-    assert_reply(view, %{ok: false})
-    assert Settings.keys("brain") == [@c, @a, @b]
-
-    # Whole-number floats are refused too, and the view lives on (renders).
-    reorder(view, [1.0, 0, 2], Settings.key_list("brain").version)
-    assert_reply(view, %{ok: false})
-    assert Settings.keys("brain") == [@c, @a, @b]
-    assert bar_ids(view, "brain") == [c, a, b]
+    assert_statuses(view, [b, a, c], c)
   end
 
   test "any key can be the one in use; reordering starts again from the top", %{conn: conn} do
@@ -303,8 +246,7 @@ defmodule IexcatWeb.SettingsKeysTest do
     assert has_element?(view, "##{b} .in-use", "In use")
     refute has_element?(view, "##{a} .in-use")
 
-    reorder(view, [1, 0], list.version)
-    assert_reply(view, %{ok: true})
+    reorder(view, [b, a])
     refute has_element?(view, "#brain-keys .in-use")
 
     # The top key works and the list is refreshed.
@@ -314,7 +256,7 @@ defmodule IexcatWeb.SettingsKeysTest do
     assert has_element?(view, "##{b}[data-pos='0'] .in-use", "In use")
   end
 
-  test "removing the top key promotes the next; removing the last brings back the paste form",
+  test "removing the top key promotes the next; removing the last brings back the empty form",
        %{conn: conn} do
     list = save_brain_keys([@a, @b])
     {:ok, view, _} = live(conn, ~p"/settings")
@@ -322,7 +264,7 @@ defmodule IexcatWeb.SettingsKeysTest do
 
     view |> element("##{a}-remove") |> render_click()
 
-    assert Settings.get_secret("brain") == @b
+    assert hd(Settings.keys("brain")) == @b
     assert Settings.keys("brain") == [@b]
     assert bar_ids(view, "brain") == [b]
     assert has_element?(view, "##{b}[data-pos='0']")
@@ -331,9 +273,12 @@ defmodule IexcatWeb.SettingsKeysTest do
 
     assert Settings.keys("brain") == []
     refute has_element?(view, "#brain-keys")
-    refute has_element?(view, "#brain-backup-form")
     assert has_element?(view, "#brain-key-form #brain-key-save", "Save")
-    assert has_element?(view, "#brain-key-input[placeholder='Not needed for some local servers']")
+
+    assert has_element?(
+             view,
+             "#brain-key-input[data-placeholder='Not needed for some local servers']"
+           )
   end
 
   test "a second Remove sent before the first one's reply removes its key, with no note", %{
@@ -369,13 +314,12 @@ defmodule IexcatWeb.SettingsKeysTest do
     refute has_element?(view, "#brain-keys-note")
   end
 
-  test "the paste form shows only while a provider has no key", %{conn: conn} do
+  test "a provider with no key has one field to save the first, then to add more", %{conn: conn} do
     {:ok, view, _} = live(conn, ~p"/settings")
 
     for name <- ~w(groq elevenlabs cohere brain) do
       assert has_element?(view, "##{name}-key-form ##{name}-key-save[type=submit]", "Save")
       refute has_element?(view, "##{name}-keys")
-      refute has_element?(view, "##{name}-backup-form")
     end
 
     for name <- ~w(groq elevenlabs cohere) do
@@ -386,11 +330,12 @@ defmodule IexcatWeb.SettingsKeysTest do
 
     submit_key(view, "#brain-key-form", @a)
 
-    %{keys: [%{id: id}]} = Settings.key_list("brain")
-    refute has_element?(view, "#brain-key-form")
+    [%{id: id}] = Settings.key_list("brain")
     assert has_element?(view, "#brain-key-#{id} .kb-key", "sk_••••aaaa")
-    assert has_element?(view, "#brain-backup-form #brain-backup-add[type=submit]", "Add")
-    refute has_element?(view, "label[for=brain-key-input]")
+    assert has_element?(view, "#brain-key-form #brain-key-save[type=submit]", "Add")
+    # The field itself stays (phx-update=ignore); the ApiKey hook shows this.
+    assert has_element?(view, "#brain-key-input[data-placeholder='Add another key']")
+    refute has_element?(view, "#st-brain .f > label[for=brain-key-input]")
     assert has_element?(view, "#st-brain .lb", "API keys")
   end
 
@@ -398,123 +343,31 @@ defmodule IexcatWeb.SettingsKeysTest do
     save_brain_keys([@a])
     {:ok, view, _} = live(conn, ~p"/settings")
 
-    submit_key(view, "#brain-backup-form", @b)
+    submit_key(view, "#brain-key-form", @b)
     assert Settings.keys("brain") == [@a, @b]
     assert bar_ids(view, "brain") == ids(Settings.key_list("brain"), "brain")
 
     more = for n <- 3..6, do: "sk_test_key_#{n}_00000#{n}#{n}#{n}"
-    for key <- more, do: submit_key(view, "#brain-backup-form", key)
+    for key <- more, do: submit_key(view, "#brain-key-form", key)
 
     assert Settings.keys("brain") == [@a, @b | more]
     assert length(bar_ids(view, "brain")) == 6
-    refute has_element?(view, "#brain-backup-form")
+    refute has_element?(view, "#brain-key-form")
   end
 
-  test "saving the first key keeps a key saved meanwhile", %{conn: conn} do
-    {:ok, view, _} = live(conn, ~p"/settings")
-    save_unannounced("brain", [@a])
-
-    submit_key(view, "#brain-key-form", @b)
-
-    assert Settings.keys("brain") == [@b, @a]
-    assert bar_ids(view, "brain") == ids(Settings.key_list("brain"), "brain")
-  end
-
-  test "saving the first key when six were saved meanwhile writes nothing and says why", %{
-    conn: conn
-  } do
+  test "a seventh key is refused with a note when six were saved meanwhile", %{conn: conn} do
     {:ok, view, _} = live(conn, ~p"/settings")
     six = for n <- 1..6, do: "sk_test_key_#{n}_00000#{n}#{n}#{n}"
     save_unannounced("brain", six)
 
     submit_key(view, "#brain-key-form", @b)
-
     assert Settings.keys("brain") == six
-    assert bar_ids(view, "brain") == ids(Settings.key_list("brain"), "brain")
-    assert has_element?(view, "#brain-keys-note[role=status]", "You can keep up to 6 keys.")
-  end
+    assert has_element?(view, "#brain-key-note[role=alert]", "You can keep up to 6 keys.")
 
-  # The server's patch removes the focused control in these three cases, so it
-  # says where the focus goes next (assets/js/focus.js). Never to a
-  # Remove, where a second Enter would remove that key too.
-  test "after the first key is saved, the focus moves to the Add input", %{conn: conn} do
-    {:ok, view, _} = live(conn, ~p"/settings")
-
-    submit_key(view, "#brain-key-form", @a)
-
-    assert_push_event(view, "focus", %{id: "brain-backup-input"})
-    assert has_element?(view, "#brain-backup-input")
-  end
-
-  # Five saved on another device, not yet announced: the pasted key goes first
-  # and fills the list, so there is no Add field to move to.
-  test "when the first key fills the list, the focus moves to its handle", %{conn: conn} do
-    {:ok, view, _} = live(conn, ~p"/settings")
-    save_unannounced("brain", for(n <- 1..5, do: "sk_test_key_#{n}_00000#{n}#{n}#{n}"))
-
-    submit_key(view, "#brain-key-form", @b)
-
-    id = "brain-key-#{Settings.key_id(@b)}-move"
-    assert_push_event(view, "focus", %{id: ^id})
-    assert has_element?(view, "##{id}")
-    refute has_element?(view, "#brain-backup-input")
-  end
-
-  test "after the sixth key is added, the focus moves to its handle", %{conn: conn} do
-    save_brain_keys([@a, @b, @c, "sk_test_key_4_00000444"])
-    {:ok, view, _} = live(conn, ~p"/settings")
-
-    # The Add form stays, and with it the focus.
-    submit_key(view, "#brain-backup-form", "sk_test_key_5_00000555")
-    refute_push_event(view, "focus", %{})
-
-    submit_key(view, "#brain-backup-form", "sk_test_key_6_00000666")
-
-    id = "brain-key-#{Settings.key_id("sk_test_key_6_00000666")}-move"
-    assert_push_event(view, "focus", %{id: ^id})
-    assert has_element?(view, "##{id}")
-  end
-
-  test "after a removal the focus moves to the next key's handle, else to the field for a key", %{
-    conn: conn
-  } do
-    list = save_brain_keys([@a, @b, @c, "sk_test_key_4_00000444"])
-    {:ok, view, _} = live(conn, ~p"/settings")
-    [a, b, c, d] = ids(list, "brain")
-
-    view |> element("##{a}-remove") |> render_click()
-    next = "#{b}-move"
-    assert_push_event(view, "focus", %{id: ^next})
-    assert has_element?(view, "##{next}")
-
-    # The last key has none after it, so the one above.
-    view |> element("##{d}-remove") |> render_click()
-    above = "#{c}-move"
-    assert_push_event(view, "focus", %{id: ^above})
-
-    # One key can't be moved, so it has no handle.
-    view |> element("##{c}-remove") |> render_click()
-    assert_push_event(view, "focus", %{id: "brain-backup-input"})
-    assert has_element?(view, "#brain-backup-input")
-
-    view |> element("##{b}-remove") |> render_click()
-    assert_push_event(view, "focus", %{id: "brain-key-input"})
-    assert has_element?(view, "#brain-key-input")
-  end
-
-  # With no Tavily server, the tokens "Change server" kept are the whole list,
-  # so the last removal takes it all away and the server's paste field is left.
-  test "removing the last kept Tavily token moves the focus to the server's paste field", %{
-    conn: conn
-  } do
-    :ok = Settings.put_secret("tavily", "th-kept-0001")
-    {:ok, view, _} = live(conn, ~p"/settings")
-    [token] = ids(Settings.key_list("tavily"), "tavily")
-
-    view |> element("##{token}-remove") |> render_click()
-
-    assert_push_event(view, "focus", %{id: "tavily-paste-input"})
-    assert has_element?(view, "#tavily-paste-input")
-    refute has_element?(view, "#tavily-key-input")
+    # The note stays when the other device's keys show and the form goes.
+    send(view.pid, {:secrets_changed, "brain", self()})
+    _ = :sys.get_state(view.pid)
+    refute has_element?(view, "#brain-key-form")
+    assert has_element?(view, "#brain-key-note")
   end
 end

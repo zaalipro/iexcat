@@ -32,9 +32,8 @@ defmodule Iexcat.Voice.SessionServer do
 
   A reply's `web_search` call starts the search here, in a task of this
   process, which alone writes search rows: the reply task may be killed at
-  any moment. A finished search waits in the delivery queue. A search still
-  running when the process ends is lost: `terminate/2` marks it, or after a
-  crash the next process does.
+  any moment. A finished search waits in the queue. One still running when
+  the process ends is marked lost when the next process starts.
 
   A `search_details` call reads a finished search's results here too. In
   the tool rounds after it, the reply can't save memory, edit the notes or
@@ -42,18 +41,16 @@ defmodule Iexcat.Voice.SessionServer do
   as is any call a delivery gets. An answer written after reading results
   is saved flagged `web`.
 
-  Finished searches are read out one at a time, in the order they finished
-  (`Iexcat.Voice.Delivery` keeps the queue and decides what counts as
-  heard). In continuous voice, an answer starts after a quiet gap: the
-  session listens on an attached channel, and nothing runs, is held, is
-  being said or waits for an answer. After a push-to-talk reply, the
-  waiting answers follow it straight away, one after another, while the
-  browser's speaker is still open, and the hold key during one starts a new
-  turn. An answer is a reply with no user message and no tools, after an
-  `event` row that carries the search's results. An answer that wasn't
-  heard goes back to the front of the queue, and any stop pauses the queue
-  until the next user message. `read_search/2` reads one out as text
-  instead, and `cancel_search/2` drops one.
+  Finished searches are read out one at a time, in the order they finished.
+  In continuous voice, an answer starts after a quiet gap: the session
+  listens on an attached channel, and nothing runs, is held, is being said
+  or waits for an answer. After a push-to-talk reply, the waiting answers
+  follow it straight away, one after another, while the browser's speaker is
+  still open, and the hold key during one starts a new turn. An answer is a
+  reply with no user message and no tools, after an `event` row that carries
+  the search's results. An answer that wasn't heard goes back to the front of
+  the queue, and any stop pauses the queue until the next user message.
+  `read_search/2` reads one out at once, and `cancel_search/2` drops one.
   """
 
   use GenServer, restart: :transient
@@ -66,7 +63,6 @@ defmodule Iexcat.Voice.SessionServer do
 
   alias Iexcat.Voice.{
     Compactor,
-    Delivery,
     Ears,
     Mouth,
     Prompt,
@@ -92,6 +88,9 @@ defmodule Iexcat.Voice.SessionServer do
   @max_search_id 9_223_372_036_854_775_807
   # What a reply can't run in the rounds after one that called search_details.
   @after_web ~w(save_memory update_notes web_search)
+  # Milliseconds: the quiet gap before an answer is read out, and how long a
+  # search may take. `config :iexcat, :web_search_timing` overrides them.
+  @timing [gap_ms: 1_500, deadline_ms: 60_000]
   # The server never blocks on a provider: transcription runs in a task.
   @call_timeout 15_000
   @speech {__MODULE__, :speech}
@@ -127,17 +126,17 @@ defmodule Iexcat.Voice.SessionServer do
     :idle_timer,
     # {timer, ref} of the quiet gap before the next answer is read out.
     :gap,
-    # {timer, turn} of the deadline for the first sentence's played
-    # acknowledgement, while an answer is read out.
-    :ack,
     deferred: [],
     one_shot: false,
     state: :idle,
     # The running web searches by task ref: %{search:, task:, timer:}, where
     # timer is the search's deadline.
     searches: %{},
-    # The finished searches waiting to be read out.
-    delivery: %Delivery{}
+    # The finished searches waiting to be read out, whether they wait for the
+    # next user message, and whether continuous voice is on.
+    queue: [],
+    paused: false,
+    voice: false
   ]
 
   ## API
@@ -203,8 +202,8 @@ defmodule Iexcat.Voice.SessionServer do
     do: GenServer.call(pid, {:text, self(), text, audio?}, @call_timeout)
 
   @doc """
-  Reads out the waiting search `id` now, as text. In continuous voice it
-  becomes the next one spoken instead.
+  Reads out the waiting search `id` now: spoken in continuous voice, as text
+  otherwise.
   """
   @spec read_search(pid(), integer()) :: :ok | {:error, String.t()}
   def read_search(pid, id), do: GenServer.call(pid, {:read_search, self(), id}, @call_timeout)
@@ -225,14 +224,11 @@ defmodule Iexcat.Voice.SessionServer do
   end
 
   # Searches still running had their tasks in a process that is gone, so
-  # they are lost. An event row whose search wasn't heard is left by a
-  # delivery cut off by a crash; that search is still queued, so its answer
-  # is read out again. Then the queue is loaded.
+  # they are lost.
   @impl true
   def handle_continue(:searches, s) do
     :ok = Searches.lose_running(s.session_id)
-    :ok = Searches.delete_undelivered_events(s.session_id)
-    {:noreply, %{s | delivery: Delivery.new(Searches.queue(s.session_id))}}
+    {:noreply, %{s | queue: Searches.queue(s.session_id)}}
   end
 
   # Every attach also broadcasts the state: a page that just (re)mounted
@@ -254,8 +250,7 @@ defmodule Iexcat.Voice.SessionServer do
     s = if s.one_shot, do: pause(%{s | channel: nil}, :lost), else: s
 
     s =
-      %{s | channel: pid, channel_ref: Process.monitor(pid), deferred: []}
-      |> voice(false)
+      %{s | channel: pid, channel_ref: Process.monitor(pid), deferred: [], voice: false}
       |> stop_reply(:lost)
       |> cancel_ears()
       |> schedule_idle()
@@ -289,35 +284,18 @@ defmodule Iexcat.Voice.SessionServer do
     do: {:reply, {:error, "This session is open on another device."}, s}
 
   def handle_call({:read_search, from, id}, _from, %{channel: from} = s) do
+    search = Enum.find(s.queue, &(&1.id == id))
+
     cond do
-      busy?(s) ->
-        {:reply, {:error, "Wait until iexcat has finished."}, s}
-
-      not Enum.any?(s.delivery.queue, &(&1.id == id)) ->
-        {:reply, {:error, "That result isn't waiting."}, s}
-
-      # A question whose reply was stopped while thinking is answered first,
-      # and nothing is read out before the user speaks again (quiet?/1), so
-      # the click changes nothing.
-      s.delivery.voice and s.pending_user != nil ->
-        message = "Your stopped question comes first. Say something, and this result follows."
-        {:reply, {:error, message}, s}
-
-      # The click asks for that answer, as a message would: it lifts the
-      # pause after a stop, and the rest of the queue goes on after it.
-      s.delivery.voice ->
-        {:reply, :ok, resume(%{s | delivery: Delivery.move_front(s.delivery, id)})}
-
-      true ->
-        s = start_delivery(s, :text, id)
-        # Nothing started when its row was no longer waiting.
-        {:reply, if(s.reply, do: :ok, else: {:error, "That result isn't waiting."}), s}
+      busy?(s) -> {:reply, {:error, "Wait until iexcat has finished."}, s}
+      search -> {:reply, :ok, start_delivery(s, search, if(s.voice, do: :voice, else: :text))}
+      true -> {:reply, {:error, "That result isn't waiting."}, s}
     end
   end
 
   def handle_call({:cancel_search, from, id}, _from, %{channel: from} = s) do
     running = Enum.find(s.searches, fn {_ref, entry} -> entry.search.id == id end)
-    queued = Enum.find(s.delivery.queue, &(&1.id == id))
+    queued = Enum.find(s.queue, &(&1.id == id))
 
     cond do
       running -> {:reply, :ok, cancel_running(s, running)}
@@ -333,26 +311,37 @@ defmodule Iexcat.Voice.SessionServer do
 
   # A web_search call of the current reply task. Its tool row is saved here:
   # `"_searching"` marks it with the queries now being searched, which the
-  # transcript shows. The reply says whether that is all of the call's queries.
+  # transcript shows. The reply says whether there are any.
   def handle_call(
         {:web_search, turn, call},
         {pid, _tag},
         %{task: %Task{pid: pid}, turn: turn} = s
       ) do
-    {results, s} = web_searches(s, call.arguments)
-    text = Enum.map_join(results, "\n", &elem(&1, 1))
-    searching = for {query, _text} when is_binary(query) <- results, do: query
+    # A model may send a single query, as `queries` or as `query`.
+    {results, s} =
+      (call.arguments["queries"] || call.arguments["query"])
+      |> List.wrap()
+      |> Enum.map(&Searches.clean_query/1)
+      |> Enum.reject(&(&1 == ""))
+      |> Enum.map_reduce(s, &web_search/2)
+
+    {searching, lines} = Enum.unzip(results)
+
+    text =
+      if lines == [],
+        do: refused("web_search needs a query."),
+        else: Enum.join(lines, "\n")
 
     {:ok, _} =
       Sessions.add_message(s.session_id, %{
         role: "tool",
         tool_name: "web_search",
-        tool_args: Map.put(call.arguments, "_searching", searching),
+        tool_args: Map.put(call.arguments, "_searching", Enum.uniq(searching)),
         tool_call_id: call.id,
         content: text
       })
 
-    {:reply, {:ok, text, length(searching) == length(results)}, s}
+    {:reply, {:ok, text, searching != []}, s}
   end
 
   # The reply was stopped while its call waited here: nothing starts.
@@ -362,14 +351,15 @@ defmodule Iexcat.Voice.SessionServer do
   # A search_details call of the current reply task. Its tool row is saved
   # here with the parsed ids, never the raw ones: `"_read"` lists the
   # searches whose results the row holds, which later requests see only as a
-  # stub. An answer written after reading results is flagged `web`.
+  # stub. An answer written after reading results is flagged `web`. A search
+  # still waiting to be read out was read here instead, so it leaves the queue.
   def handle_call(
         {:search_details, turn, call},
         {pid, _tag},
         %{task: %Task{pid: pid}, turn: turn} = s
       ) do
     ids = search_numbers(call.arguments)
-    {text, read, told} = search_details(s, ids)
+    {text, read} = search_details(s, ids)
     args = if read == [], do: %{"ids" => ids}, else: %{"ids" => ids, "_read" => read}
 
     {:ok, _} =
@@ -381,8 +371,11 @@ defmodule Iexcat.Voice.SessionServer do
         content: text
       })
 
+    {told, queue} = Enum.split_with(s.queue, &(&1.id in ids))
+    Enum.each(told, &Searches.delivered/1)
+    s = %{s | queue: queue}
     s = if read == [], do: s, else: put_in(s.reply.web, true)
-    {:reply, {:ok, text, read}, reading(s, told)}
+    {:reply, {:ok, text, read}, s}
   end
 
   # The reply was stopped while its call waited here: nothing is read.
@@ -439,12 +432,12 @@ defmodule Iexcat.Voice.SessionServer do
 
   def handle_info({ref, :ok}, %{compaction: %Task{ref: ref}} = s) do
     Process.demonitor(ref, [:flush])
-    {:noreply, arm_gap(%{s | compaction: nil})}
+    {:noreply, %{s | compaction: nil}}
   end
 
   def handle_info({:DOWN, ref, :process, _pid, reason}, %{compaction: %Task{ref: ref}} = s) do
     Logger.error("Session #{s.session_id}: compaction crashed (#{crash_kind(reason)})")
-    {:noreply, arm_gap(%{s | compaction: nil})}
+    {:noreply, %{s | compaction: nil}}
   end
 
   def handle_info({ref, result}, %{searches: searches} = s) when is_map_key(searches, ref) do
@@ -475,8 +468,7 @@ defmodule Iexcat.Voice.SessionServer do
   # it again (the voice client does so itself when it rejoins after a drop).
   def handle_info({:DOWN, ref, :process, _pid, _reason}, %{channel_ref: ref} = s) do
     s =
-      %{s | channel: nil, channel_ref: nil, deferred: []}
-      |> voice(false)
+      %{s | channel: nil, channel_ref: nil, deferred: [], voice: false}
       |> stop_reply(:lost)
       |> cancel_ears()
       |> set_state(:idle)
@@ -487,17 +479,8 @@ defmodule Iexcat.Voice.SessionServer do
   # The gate is checked again: the timer may have fired just as it closed.
   def handle_info({:delivery_gap, ref}, %{gap: {_timer, ref}} = s) do
     s = %{s | gap: nil}
-    {:noreply, if(quiet?(s), do: start_delivery(s, :voice), else: s)}
+    {:noreply, if(quiet?(s), do: start_delivery(s, hd(s.queue), :voice), else: s)}
   end
-
-  # The browser never acknowledged the answer's first sentence (a tab in the
-  # background, say), so it stops as an interrupt would. Only the deadline
-  # of the answer being read out counts.
-  def handle_info(
-        {:ack_timeout, turn},
-        %{ack: {_timer, turn}, turn: turn, reply: %{delivery: %{}}} = s
-      ),
-      do: {:noreply, stop_reply(%{s | ack: nil}, :ack_timeout)}
 
   def handle_info({:ears_partial, text}, %{ears: ears} = s) when ears != nil,
     do: {:noreply, notify(s, {:caption, :user, text, false})}
@@ -517,7 +500,6 @@ defmodule Iexcat.Voice.SessionServer do
   def terminate(_reason, s) do
     s |> kill_task() |> cancel_ears()
     for {_ref, %{task: task}} <- s.searches, do: Task.shutdown(task, :brutal_kill)
-    Searches.lose_running(s.session_id)
   end
 
   ## Client events
@@ -535,8 +517,7 @@ defmodule Iexcat.Voice.SessionServer do
   defp pause(s, outcome \\ :stopped) do
     if s.transcribing, do: Task.shutdown(s.transcribing, :brutal_kill)
 
-    %{s | transcribing: nil, deferred: []}
-    |> voice(false)
+    %{s | transcribing: nil, deferred: [], voice: false}
     |> stop_reply(outcome)
     |> cancel_ears()
     |> set_state(:idle)
@@ -544,8 +525,8 @@ defmodule Iexcat.Voice.SessionServer do
 
   # Continuous voice starts: waiting answers are read out from now on
   # (listen/1 arms the gap through set_state/2).
-  defp client_event(:start, %{state: :idle} = s), do: s |> voice(true) |> listen()
-  defp client_event(:start, s), do: s |> voice(true) |> arm_gap()
+  defp client_event(:start, %{state: :idle} = s), do: listen(%{s | voice: true})
+  defp client_event(:start, s), do: arm_gap(%{s | voice: true})
 
   defp client_event(:ptt_start, %{state: state} = s) when state in [:idle, :listening] do
     s |> cancel_ears() |> begin_ears() |> Map.put(:one_shot, true) |> set_state(:listening)
@@ -759,7 +740,7 @@ defmodule Iexcat.Voice.SessionServer do
     note =
       cond do
         delivery -> Prompt.note(today)
-        "web_search" in offered -> Prompt.note(today, running_searches(s), s.delivery.queue)
+        "web_search" in offered -> Prompt.note(today, running_searches(s), s.queue)
         true -> nil
       end
 
@@ -786,9 +767,6 @@ defmodule Iexcat.Voice.SessionServer do
 
     # `web`: the answer is written from web results, so its row is flagged.
     # `delivery`: the search and event row of the answer being read out.
-    # `read`: the searches it read with search_details, as {id, at} (reading/2).
-    # `sent`: the last sentence whose audio reached the browser.
-    # `first`: the bytes and rate of its first sentence's audio sent so far.
     reply = %{
       user: user_message,
       mode: mode,
@@ -799,10 +777,7 @@ defmodule Iexcat.Voice.SessionServer do
       replied: false,
       assistant: nil,
       web: delivery != nil,
-      delivery: delivery && %{search: delivery, event: opts[:event]},
-      read: [],
-      sent: -1,
-      first: nil
+      delivery: delivery && %{search: delivery, event: opts[:event]}
     }
 
     %{s | turn: turn, task: task, reply: reply}
@@ -873,7 +848,7 @@ defmodule Iexcat.Voice.SessionServer do
       {:ok, _} = Sessions.update_message(reply.assistant, %{interrupted: true})
     end
 
-    s = if reply.delivery, do: end_delivery(s, outcome), else: end_reading(s, outcome)
+    s = if reply.delivery, do: end_delivery(s, outcome), else: s
     %{s | reply: nil, held: nil, turn: s.turn + 1}
   end
 
@@ -899,7 +874,6 @@ defmodule Iexcat.Voice.SessionServer do
         |> Enum.map_join(" ", &elem(&1, 1))
 
       {:ok, assistant} = save_assistant(s.session_id, reply, content)
-      s = if idx == 0 and reply.delivery, do: first_played(s), else: s
       maybe_finish(%{s | reply: %{reply | acked: acked, assistant: assistant}})
     else
       s
@@ -907,10 +881,6 @@ defmodule Iexcat.Voice.SessionServer do
   end
 
   defp played(s, _turn, _idx), do: s
-
-  # The browser played the first sentence of the answer being read out: from
-  # now on it counts as heard, however it ends.
-  defp first_played(s), do: %{cancel_ack(s) | delivery: Delivery.acked(s.delivery)}
 
   # The reply's assistant row, added or updated. The update carries the flag
   # too: a later round may have read web results.
@@ -942,10 +912,10 @@ defmodule Iexcat.Voice.SessionServer do
     do: s |> maybe_save_text_reply() |> compact_if_due(usage) |> maybe_finish()
 
   defp reply_ended(s, {:error, %ProviderError{} = e}),
-    do: s |> report(e) |> finish_failed_reply(e)
+    do: s |> report(e) |> finish_failed_reply()
 
   defp reply_ended(s, :crashed),
-    do: s |> notify({:error, @crashed}) |> finish_failed_reply(:crashed)
+    do: s |> notify({:error, @crashed}) |> finish_failed_reply()
 
   # Once no more speech is coming in or being transcribed.
   defp maybe_release(%{held: held, ears: nil, transcribing: nil} = s) when is_list(held),
@@ -963,12 +933,10 @@ defmodule Iexcat.Voice.SessionServer do
     end)
   end
 
-  # `reason` is the provider error or :crashed. An answer being read out
-  # ends as `{:failed, reason}` (end_delivery/2).
-  defp finish_failed_reply(%{state: :chatting} = s, reason),
-    do: s |> drop_reply({:failed, reason}) |> set_state(:idle)
+  defp finish_failed_reply(%{state: :chatting} = s),
+    do: s |> drop_reply(:failed) |> set_state(:idle)
 
-  defp finish_failed_reply(s, reason), do: s |> drop_reply({:failed, reason}) |> listen()
+  defp finish_failed_reply(s), do: s |> drop_reply(:failed) |> listen()
 
   defp maybe_finish(%{task: nil, reply: %{mode: :text, replied: true}} = s),
     do: s |> end_reply() |> set_state(:idle)
@@ -998,17 +966,16 @@ defmodule Iexcat.Voice.SessionServer do
 
   defp maybe_finish(s), do: s
 
-  # Clears a reply that ended normally. An answer being read out was heard
-  # if it said anything: a sentence, the text fallback or text. Any other
-  # reply that said nothing tells the user so.
-  defp end_reply(%{reply: %{delivery: nil} = reply} = s) do
-    s = end_reading(s, :completed)
-    s = if said?(reply), do: s, else: notify(s, {:error, @empty_reply})
-    %{s | reply: nil}
-  end
-
+  # Clears a reply that ended normally. One that said nothing tells the user
+  # so, or, when it was an answer being read out, wasn't heard.
   defp end_reply(%{reply: reply} = s) do
-    s = end_delivery(s, if(said?(reply), do: :completed, else: :empty))
+    s =
+      cond do
+        reply.delivery -> end_delivery(s, if(said?(reply), do: :completed, else: :failed))
+        said?(reply) -> s
+        true -> notify(s, {:error, @empty_reply})
+      end
+
     %{s | reply: nil}
   end
 
@@ -1045,92 +1012,42 @@ defmodule Iexcat.Voice.SessionServer do
   defp turn_event({:audio, idx, rate, pcm}, s) do
     s = if s.state == :speaking, do: s, else: set_state(s, :speaking)
     send_channel(s, {:audio, s.turn, idx, rate, pcm})
-    s = if s.channel, do: put_in(s.reply.sent, idx), else: s
-    audio_sent(s, idx, rate, pcm)
+    s
   end
 
-  # The first sentence's last chunk is out: its acknowledgement is now due.
   defp turn_event({:sentence_done, idx, text}, s) do
     send_channel(s, {:sentence_done, s.turn, idx})
-    s = put_in(s.reply.sentences[idx], text)
-    if idx == 0 and s.reply.delivery, do: arm_ack(s), else: s
+    put_in(s.reply.sentences[idx], text)
   end
 
   defp turn_event({:toast, text}, s), do: notify(s, {:toast, text})
   defp turn_event({:notice, text}, s), do: notify(s, {:error, text})
   defp turn_event(:replied, s), do: put_in(s.reply.replied, true)
 
-  # Audio of the answer being read out reached the browser. The first
-  # sentence's length sets the deadline for its acknowledgement.
-  defp audio_sent(%{reply: %{delivery: %{}}, channel: channel} = s, idx, rate, pcm)
-       when channel != nil do
-    s = %{s | delivery: Delivery.audio_sent(s.delivery)}
-
-    if idx == 0 do
-      {bytes, _rate} = s.reply.first || {0, rate}
-      put_in(s.reply.first, {bytes + byte_size(pcm), rate})
-    else
-      s
-    end
-  end
-
-  defp audio_sent(s, _idx, _rate, _pcm), do: s
-
   ## Web searches
 
-  # Runs a web_search call: a search for each of its queries, with no cap.
-  # Returns what became of each, as {the query now being searched or nil, its
-  # line of the tool result}, and the state.
-  defp web_searches(s, args) do
-    # A model may send a single query, as `queries` or as `query`.
-    queries =
-      (args["queries"] || args["query"])
-      |> List.wrap()
-      |> Enum.map(&Searches.clean_query/1)
-      |> Enum.reject(&(&1 == ""))
-      |> Enum.uniq_by(&Searches.normalize/1)
-
-    case queries do
-      [] -> {[{nil, refused("web_search needs a query.")}], s}
-      queries -> Enum.map_reduce(queries, s, &web_search/2)
-    end
-  end
-
-  # Starts a search for `query`, unless the same one (by Searches.normalize/1)
-  # is running or ready. A failed or lost one gives way to the new search.
+  # Starts a search for `query`, unless the same one, ignoring case, is still
+  # running. Returns the query being searched and its line of the tool result.
   defp web_search(query, s) do
-    key = Searches.normalize(query)
-    running = Enum.find(running_searches(s), &(Searches.normalize(&1.query) == key))
-    queued = Delivery.find(s.delivery, query)
+    same? = &(String.downcase(&1.query) == String.downcase(query))
 
-    cond do
-      running ->
-        {{running.query, search_text(:running, running)}, s}
-
-      match?(%Search{status: "ready"}, queued) ->
-        {{nil, search_text(:ready, queued)}, s}
-
-      true ->
-        s = if queued, do: drop_queued(s, queued), else: s
+    case Enum.find(running_searches(s), same?) do
+      nil ->
         {search, s} = start_search(s, query)
-        {{search.query, search_text(:started, search)}, s}
+
+        text =
+          "Search #{search.id} started in the background for \"#{query}\". " <>
+            "Its result will arrive later as an automatic notice; don't guess it now."
+
+        {{query, text}, s}
+
+      %{id: id, query: query} ->
+        text =
+          "Search #{id} for \"#{query}\" is already running. Its " <>
+            "result will arrive later as an automatic notice."
+
+        {{query, text}, s}
     end
-  end
-
-  # The query is quoted as in every text the Brain reads (Prompt.quoted/1).
-  defp search_text(:started, search) do
-    "Search #{search.id} started in the background for #{Prompt.quoted(search.query)}. " <>
-      "Its result will arrive later as an automatic notice; don't guess it now."
-  end
-
-  defp search_text(:running, search) do
-    "Search #{search.id} for #{Prompt.quoted(search.query)} is already running. Its " <>
-      "result will arrive later as an automatic notice."
-  end
-
-  defp search_text(:ready, search) do
-    "Search #{search.id} for #{Prompt.quoted(search.query)} already finished, and the user " <>
-      "hasn't heard its results yet."
   end
 
   defp refused(reason) do
@@ -1139,14 +1056,14 @@ defmodule Iexcat.Voice.SessionServer do
 
   defp drop_queued(s, search) do
     _cancelled = Searches.cancel(search)
-    %{s | delivery: Delivery.drop(s.delivery, search.id)}
+    %{s | queue: List.delete(s.queue, search)}
   end
 
   # The snapshot holds plaintext keys, so only the task's closure keeps it.
   defp start_search(s, query) do
     search = Searches.start(s.session_id, query)
     snapshot = Runner.snapshot(Settings.get())
-    deadline_ms = Delivery.timing().deadline_ms
+    deadline_ms = timing(:deadline_ms)
     deadline = System.monotonic_time(:millisecond) + deadline_ms
     task = Task.async(fn -> Runner.run(query, snapshot, deadline) end)
     timer = Process.send_after(self(), {:search_deadline, task.ref}, deadline_ms)
@@ -1160,7 +1077,7 @@ defmodule Iexcat.Voice.SessionServer do
     {%{search: search, timer: timer}, searches} = Map.pop!(s.searches, ref)
     Process.cancel_timer(timer)
     search = Searches.finish(search, result)
-    s = %{s | searches: searches, delivery: Delivery.push(s.delivery, search)}
+    s = %{s | searches: searches, queue: s.queue ++ [search]}
     s = if searches == %{}, do: schedule_idle(s), else: s
     arm_gap(s)
   end
@@ -1205,23 +1122,18 @@ defmodule Iexcat.Voice.SessionServer do
   defp search_number(_other), do: nil
 
   # The result of search_details: a part for each of these searches. Returns
-  # it with the ids of the searches whose results it holds (web content), and
-  # of all those it tells about, their failures included.
-  defp search_details(_s, []), do: {"search_details needs a search number.", [], []}
+  # it with the ids of the searches whose results it holds (web content).
+  defp search_details(_s, []), do: {"search_details needs a search number.", []}
 
   defp search_details(s, ids) do
     max = div(@max_details, length(ids))
     parts = for id <- ids, do: {id, details(s, id, max)}
     text = Enum.map_join(parts, "\n\n", fn {_id, {_kind, text}} -> text end)
-
-    {text, for({id, {:results, _text}} <- parts, do: id),
-     for({id, {kind, _text}} <- parts, kind != :none, do: id)}
+    {text, for({id, {:results, _text}} <- parts, do: id)}
   end
 
   # A search with results gives them, marked as untrusted web content
-  # (Prompt.results/3), even one whose answer couldn't be read out. Only a
-  # search without results gives its failure text: a failed or lost one,
-  # heard or not, keeps it in `error`.
+  # (Prompt.results/3). A failed or lost one gives its failure text.
   defp details(s, id, max) do
     case Searches.get(s.session_id, id) do
       nil ->
@@ -1237,37 +1149,7 @@ defmodule Iexcat.Voice.SessionServer do
         {:results, Prompt.results(id, query, String.slice(digest, 0, max))}
 
       %Search{query: query, error: error} when is_binary(error) ->
-        {:failure, "Search #{id} (#{Prompt.quoted(query)}) failed. #{error}"}
-    end
-  end
-
-  # The reply read these searches. They keep waiting until it is heard, so it
-  # remembers each with where it was: only its next sentence and what comes
-  # after, or text it adds to what it shows, may tell about it. A held reply's
-  # sentences count although they still wait.
-  defp reading(%{reply: reply} = s, ids) do
-    held = for {:event, event} <- s.held || [], elem(event, 0) != :caption, do: elem(event, 1)
-    next = Enum.max([reply.sent | Map.keys(reply.sentences)] ++ held) + 1
-    at = %{next: next, shown: shown(reply)}
-    put_in(s.reply.read, for(id <- ids, do: {id, at}) ++ reply.read)
-  end
-
-  # The reply ended. The waiting searches it told about leave the queue. One
-  # that the user removed meanwhile is no longer in it.
-  defp end_reading(%{reply: reply} = s, outcome) do
-    ids = for {id, at} <- reply.read, told?(reply, at, outcome), do: id
-    told = Enum.filter(s.delivery.queue, &(&1.id in ids))
-    Enum.each(told, &Searches.delivered/1)
-    %{s | delivery: Enum.reduce(told, s.delivery, &Delivery.drop(&2, &1.id))}
-  end
-
-  # Whether something the reply said after `at` was heard, by the rules for an
-  # answer being read out (Delivery.finish/3). A typed one must be complete.
-  defp told?(reply, at, outcome) do
-    case outcome do
-      :completed -> map_size(reply.sentences) > at.next or shown(reply) != at.shown
-      :stopped -> reply.sent >= at.next
-      _cut_off -> Enum.any?(reply.acked, &(&1 >= at.next))
+        {:none, "Search #{id} (\"#{query}\") failed. #{error}"}
     end
   end
 
@@ -1280,7 +1162,7 @@ defmodule Iexcat.Voice.SessionServer do
 
     if quiet?(s) do
       ref = make_ref()
-      timer = Process.send_after(self(), {:delivery_gap, ref}, Delivery.timing().gap_ms)
+      timer = Process.send_after(self(), {:delivery_gap, ref}, timing(:gap_ms))
       %{s | gap: {timer, ref}}
     else
       s
@@ -1297,12 +1179,12 @@ defmodule Iexcat.Voice.SessionServer do
   # The gate: continuous voice, listening on an attached channel, nothing
   # running, held, being said or waiting for an answer, and an answer waiting.
   defp quiet?(s) do
-    s.delivery.voice and s.state == :listening and s.channel != nil and
-      Enum.all?(
-        [s.reply, s.task, s.transcribing, s.held, s.compaction, s.ears, s.pending_user],
-        &is_nil/1
-      ) and Delivery.waiting?(s.delivery)
+    s.voice and s.state == :listening and s.channel != nil and s.queue != [] and not s.paused and
+      not busy?(s) and s.pending_user == nil
   end
+
+  defp timing(key),
+    do: :iexcat |> Application.get_env(:web_search_timing, []) |> Keyword.get(key, @timing[key])
 
   # A reply, a transcription, a held reply or a turn of the Ears is running.
   defp busy?(s), do: Enum.any?([s.reply, s.task, s.transcribing, s.held, s.ears], &(&1 != nil))
@@ -1311,47 +1193,25 @@ defmodule Iexcat.Voice.SessionServer do
   defp reading?(%{reply: %{delivery: %{search: %{id: id}}}}, id), do: true
   defp reading?(_s, _id), do: false
 
-  defp voice(s, on), do: %{s | delivery: Delivery.voice(s.delivery, on)}
-
   # The user's words were saved, so the answers paused after a stop go on.
-  defp resume(s), do: arm_gap(%{s | delivery: Delivery.resume(s.delivery)})
+  defp resume(s), do: arm_gap(%{s | paused: false})
 
-  # Reads out the next waiting answer, or the one clicked (`id`). Its row is
-  # read again first: one dropped meanwhile (cancelled elsewhere) is skipped.
-  # The answer is a reply with no user message, after the event row.
-  defp start_delivery(s, mode, id \\ nil) do
-    {queued, delivery} = if id, do: Delivery.take(s.delivery, id), else: Delivery.next(s.delivery)
-    s = %{s | delivery: delivery}
+  # Reads out a waiting search: a reply with no user message, after the event
+  # row. One the user clicked takes a stopped question's place, as a typed
+  # message does: words joined to it would come before the answer.
+  defp start_delivery(s, search, mode) do
+    s = %{s | settings: Settings.get(), pending_user: nil, queue: List.delete(s.queue, search)}
+    {:ok, event} = Sessions.add_message(s.session_id, event_attrs(search))
 
-    case Searches.get(s.session_id, queued.id) do
-      %Search{status: status} = search when status in ~w(ready failed lost) ->
-        # An answer the user clicked takes a stopped question's place, as a
-        # typed message does: words joined to it would come before the answer.
-        s = %{s | settings: Settings.get(), pending_user: nil}
-        {:ok, event} = Sessions.add_message(s.session_id, event_attrs(search))
-
-        s
-        |> set_state(if(mode == :text, do: :chatting, else: :thinking))
-        |> start_reply(nil, mode, delivery: search, event: event)
-
-      _gone ->
-        arm_gap(%{s | delivery: Delivery.skip(s.delivery)})
-    end
+    s
+    |> set_state(if(mode == :text, do: :chatting, else: :thinking))
+    |> start_reply(nil, mode, delivery: search, event: event)
   end
 
-  # How a spoken reply ends once it was played. After a push-to-talk reply,
-  # the waiting answers are read out one after another straight away, while
-  # the browser's speaker is still open: with no quiet gap, no voice flag,
-  # and no wait for a compaction. An answer whose search was dropped
-  # meanwhile is skipped. After the last one, listen/1 goes idle.
-  defp chain_or_listen(%{one_shot: true} = s) do
-    if Delivery.waiting?(s.delivery) do
-      s = start_delivery(s, :voice)
-      if s.reply, do: s, else: chain_or_listen(s)
-    else
-      listen(s)
-    end
-  end
+  # After a push-to-talk reply was played, the waiting answers follow straight
+  # away, while the browser's speaker is still open. Then listen/1 goes idle.
+  defp chain_or_listen(%{one_shot: true, paused: false, queue: [search | _]} = s),
+    do: start_delivery(s, search, :voice)
 
   defp chain_or_listen(s), do: listen(s)
 
@@ -1370,61 +1230,28 @@ defmodule Iexcat.Voice.SessionServer do
     }
   end
 
-  # Ends the answer being read out as `outcome` decides (Delivery.finish/3):
-  # heard, back at the front of the queue, or cancelled. An empty answer
-  # counts as a Brain error against its search first, and so do a failed
-  # Brain call and a crashed reply, unless the first sentence was played
-  # (Delivery.heard?/1, the rule finish/3 applies): that answer was heard,
-  # so it is delivered, with its results. A failed Mouth never counts.
-  defp end_delivery(%{reply: %{delivery: %{search: search, event: event}}} = s, outcome) do
-    heard = Delivery.heard?(s.delivery)
+  # Ends the answer being read out. It was heard if it was said to its end, if
+  # its first sentence was played, or if the user stopped it while it spoke.
+  # Otherwise it goes back to the front of the queue, unless the user removed
+  # it (`:cancelled`). Every outcome but `:completed` pauses the queue.
+  defp end_delivery(%{reply: %{delivery: %{search: search, event: event}} = reply} = s, outcome) do
+    s = %{s | paused: s.paused or outcome != :completed}
 
-    {outcome, latest} =
-      case outcome do
-        {:failed, %ProviderError{provider: provider}} when provider != :brain -> {:failed, search}
-        {:failed, _brain_or_crash} when heard -> {:failed, search}
-        {:failed, _brain_or_crash} -> {:failed, Searches.brain_error(search)}
-        :empty -> {:empty, Searches.brain_error(search)}
-        outcome -> {outcome, search}
-      end
-
-    {result, latest, delivery} = Delivery.finish(s.delivery, outcome, latest)
-
-    case result do
-      :delivered ->
-        _delivered = Searches.delivered(latest)
-
-      :unheard ->
+    cond do
+      outcome == :cancelled ->
         :ok = Sessions.delete_message(event)
+        _cancelled = Searches.cancel(search)
+        s
 
-      :cancelled ->
+      outcome == :completed or reply.assistant != nil or
+          (outcome == :stopped and s.state == :speaking) ->
+        _delivered = Searches.delivered(search)
+        s
+
+      true ->
         :ok = Sessions.delete_message(event)
-        _cancelled = Searches.cancel(latest)
+        %{s | queue: [search | s.queue]}
     end
-
-    %{cancel_ack(s) | delivery: delivery}
-  end
-
-  # The deadline for the played acknowledgement of the answer's first
-  # sentence: the length of its audio plus a margin, or the margin alone
-  # when none of its audio reached the browser.
-  defp arm_ack(s) do
-    s = cancel_ack(s)
-
-    ms =
-      case s.reply.first do
-        {bytes, rate} -> Delivery.ack_timeout_ms(bytes, rate)
-        nil -> Delivery.timing().ack_margin_ms
-      end
-
-    %{s | ack: {Process.send_after(self(), {:ack_timeout, s.turn}, ms), s.turn}}
-  end
-
-  defp cancel_ack(%{ack: nil} = s), do: s
-
-  defp cancel_ack(%{ack: {timer, _turn}} = s) do
-    Process.cancel_timer(timer)
-    %{s | ack: nil}
   end
 
   ## Output

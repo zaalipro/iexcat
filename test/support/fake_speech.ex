@@ -5,10 +5,10 @@ defmodule Test.FakeSpeech do
   returns (`Test.SessionHelpers.put_speech/1` does). Groq's Ears and Mouth
   share the base URL.
 
-    * `POST /audio/speech` answers a WAV of silence at 24,000 Hz, 0.2 s long
-      or as many milliseconds as the `clip_ms:` option says, and the test
-      process gets `{:speech_request, input}`. With `terms: true` it answers
-      Groq's 400 for a model whose terms aren't accepted instead.
+    * `POST /audio/speech` answers a WAV of 0.2 s of silence at 24,000 Hz,
+      and the test process gets `{:speech_request, input}`. With
+      `terms: true` it answers Groq's 400 for a model whose terms aren't
+      accepted instead.
     * `POST /audio/transcriptions` answers `{"text": transcript}`, with the
       `transcript:` option (default `""`), and the test process gets
       `:transcription_request`.
@@ -46,7 +46,7 @@ defmodule Test.FakeSpeech do
 
     if opts[:terms],
       do: {400, [{"content-type", "application/json"}], Jason.encode!(@terms)},
-      else: {200, [{"content-type", "audio/wav"}], silence(opts[:clip_ms] || 200)}
+      else: {200, [{"content-type", "audio/wav"}], silence()}
   end
 
   defp handle(%{method: "POST", path: "/audio/transcriptions"}, test, opts) do
@@ -57,6 +57,6 @@ defmodule Test.FakeSpeech do
 
   defp handle(_req, _test, _opts), do: {404, [], ""}
 
-  # `ms` of 16-bit mono silence.
-  defp silence(ms), do: Wav.encode(:binary.copy(<<0::16>>, div(@rate * ms, 1_000)), @rate)
+  # 0.2 s of 16-bit mono silence.
+  defp silence, do: Wav.encode(:binary.copy(<<0::16>>, div(@rate, 5)), @rate)
 end

@@ -25,8 +25,6 @@ defmodule Iexcat.Application do
       # Which of each provider's keys last worked. Before the sessions, so it
       # outlives them on shutdown.
       Iexcat.Keys,
-      # Which MCP protocol each search server speaks, and its session.
-      Iexcat.Mcp,
       Iexcat.Voice.SessionSupervisor,
       Iexcat.Catalog,
       # Start to serve requests, typically the last entry

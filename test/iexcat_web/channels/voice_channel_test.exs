@@ -230,7 +230,7 @@ defmodule IexcatWeb.VoiceChannelTest do
 
     for name <- ~w(groq brain) do
       :ok = Settings.put_secret(name, "gsk_invalid_backup_test")
-      :ok = Settings.add_backup_key(name, key)
+      :ok = Settings.add_key(name, key)
     end
 
     :ok = Settings.put(["mouth"], %{Settings.get()["mouth"] | "provider" => "groq"})

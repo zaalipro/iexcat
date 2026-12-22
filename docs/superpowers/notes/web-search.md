@@ -31,8 +31,7 @@ Probed on 2026-12-20:
 
 Seen during the build, on 2026-12-21:
 
-- The proxy accepted `Iexcat.Mcp`'s stateless `tools/list`, so the client
-  cached the modern protocol for it.
+- The proxy accepted `Iexcat.Mcp`'s stateless `tools/list`.
 - A search answered in about 1.7 s, with an answer and 5 results. The SSE
   stream closes after the response.
 - `include_answer: "basic"` costs no extra credit. Tavily's credit guide
@@ -54,9 +53,8 @@ From the MCP specification at modelcontextprotocol.io:
   the new style first. If it gets a 4xx without a recognized new-style error
   (`-32020`, `-32021`, `-32022`, or 404 with `-32601`), it falls back to the
   older `initialize` plus `Mcp-Session-Id` flow, and it caches which version
-  each server speaks. `Iexcat.Mcp` works this way, except that 401, 402,
-  403 and 429 are returned as errors without a fallback (see its
-  moduledoc).
+  each server speaks. `Iexcat.Mcp` sends only the new style: a server that
+  wants the older flow gives an error.
 
 ## Brave Search
 
@@ -81,10 +79,11 @@ From Brave's official API reference and authentication guide:
   | 402 | `CREDIT_EXHAUSTED` | Out of credit |
 
   `USAGE_LIMIT_EXCEEDED` also occurs, and the API reference lists a few more
-  codes. `Iexcat.Providers.Brave` maps each code to a kind; any other code
-  falls back to `Iexcat.ProviderError`'s status rules.
-- **Rate limits:** only `RATE_LIMITED` is worth retrying, after the first
-  value of `X-RateLimit-Reset`, in seconds. The header is comma-separated,
+  codes. `Iexcat.Providers.Brave` maps only the codes whose status would
+  mislead; `Iexcat.ProviderError`'s status rules handle the rest.
+- **Rate limits:** only `RATE_LIMITED` is worth retrying. Brave gives the
+  wait as the first value of `X-RateLimit-Reset`, in seconds; iexcat doesn't
+  read it and waits 1 to 3 s. The header is comma-separated,
   for example `1, 1419704`: the per-second window comes first and the
   monthly one second. There is no `Retry-After` header. A key calls each API
   on one of the organization's plans and gets that plan's rate limits and
@@ -108,7 +107,4 @@ is still tried when it is set up.
 ## Not seen yet
 
 - a successful Brave search: no real key yet, so the live `:brave` test
-  hasn't run;
-- the older `initialize` flow against a real server: the hikari proxy took
-  the stateless request each time it was probed, so only the offline tests
-  cover it.
+  hasn't run.

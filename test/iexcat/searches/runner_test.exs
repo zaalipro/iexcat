@@ -1,22 +1,19 @@
 defmodule Iexcat.Searches.RunnerTest do
-  # Not async: Keys and Iexcat.Mcp remember things node-wide, and
-  # Test.FakeBrave points :brave_base_url at itself.
+  # Not async: Keys remembers things node-wide, and Test.FakeBrave points
+  # :brave_base_url at itself.
   use Iexcat.DataCase
 
   import Test.FakeHttp, only: [requests: 1]
 
-  alias Iexcat.{Keys, Mcp, Settings}
+  alias Iexcat.{Keys, Settings}
   alias Iexcat.Searches.Runner
   alias Test.{FakeBrave, FakeMcp}
 
   # Each test gets a fake MCP server, started with its :mcp tag's options.
-  # Ports are reused between tests, so forget what this URL spoke before.
   setup context do
     Keys.forget("tavily")
     Keys.forget("brave")
-    url = FakeMcp.start(:mcp, Map.get(context, :mcp, []))
-    Mcp.forget(url)
-    %{url: url}
+    %{url: FakeMcp.start(:mcp, Map.get(context, :mcp, []))}
   end
 
   # A tag can't hold an anonymous function, so the FakeMcp result is a capture.
@@ -125,8 +122,8 @@ defmodule Iexcat.Searches.RunnerTest do
     assert %{tavily: nil} = Runner.snapshot(Settings.get())
 
     :ok = Settings.put(["search", "tavily_url"], "https://x.test/mcp")
-    :ok = Settings.add_backup_key("tavily", "th-2")
-    :ok = Settings.add_backup_key("brave", "bk-1")
+    :ok = Settings.add_key("tavily", "th-2")
+    :ok = Settings.add_key("brave", "bk-1")
 
     assert Runner.snapshot(Settings.get()) == %{
              enabled: true,
@@ -229,7 +226,7 @@ defmodule Iexcat.Searches.RunnerTest do
 
   defp keys(name, [main | backups]) do
     :ok = Settings.put_secret(name, main)
-    for key <- backups, do: :ok = Settings.add_backup_key(name, key)
+    for key <- backups, do: :ok = Settings.add_key(name, key)
     :ok
   end
 

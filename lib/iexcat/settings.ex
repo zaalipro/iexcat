@@ -18,7 +18,7 @@ defmodule Iexcat.Settings do
 
   @topic "settings"
   @secret_names ~w(groq elevenlabs cohere brain tavily brave)
-  @max_backups 5
+  @max_keys 6
 
   @defaults %{
     "ears" => %{"provider" => "groq", "model" => "whisper-large-v3-turbo", "language" => nil},
@@ -156,78 +156,53 @@ defmodule Iexcat.Settings do
     end)
   end
 
-  @spec get_secret(String.t()) :: String.t() | nil
-  def get_secret(name) when name in @secret_names do
-    with blob when is_binary(blob) <- row().secrets[name],
-         {:ok, plain} <- Secrets.decrypt(blob) do
-      plain
-    else
-      _ -> nil
-    end
-  end
-
   @doc """
-  Every key for `name` in the order they are tried: the main key (if set),
-  then the backups in order. A key saved twice is listed once.
+  Every key for `name` in the order they are tried. The first is stored under
+  `name` and the others under `name_backups`. A key saved twice is listed once.
   """
   @spec keys(String.t()) :: [String.t()]
   def keys(name) when name in @secret_names do
-    case get_secret(name) do
-      main when main in [nil, ""] -> Enum.uniq(backup_keys(name))
-      main -> Enum.uniq([main | backup_keys(name)])
-    end
+    secrets = row().secrets
+
+    keys =
+      for blob <- [secrets[name] | secrets[backup_name(name)] || []],
+          is_binary(blob),
+          {:ok, key} when key != "" <- [Secrets.decrypt(blob)],
+          do: key
+
+    Enum.uniq(keys)
   end
 
   @doc """
   The keys for `name` as Settings shows them, in `keys/1` order: masked, each
-  with an id that stays with the key when the list is reordered (for
-  `delete_key/2`), plus the list's version for `reorder_keys/3`. Ids and
-  version are `Iexcat.Secrets.tag/1`s, so they reveal nothing about the keys.
+  with an id that stays with the key when the list is reordered. Ids are
+  `Iexcat.Secrets.tag/1`s, so they reveal nothing about the keys.
   """
-  @spec key_list(String.t()) :: %{
-          version: String.t(),
-          keys: [%{id: String.t(), masked: String.t()}]
-        }
-  def key_list(name) when name in @secret_names do
-    keys = keys(name)
-    %{version: version(keys), keys: Enum.map(keys, &%{id: key_id(&1), masked: mask(&1)})}
-  end
+  @spec key_list(String.t()) :: [%{id: String.t(), masked: String.t()}]
+  def key_list(name) when name in @secret_names,
+    do: Enum.map(keys(name), &%{id: key_id(&1), masked: mask(&1)})
 
   @doc "The id `key_list/1` gives `key`."
   @spec key_id(String.t()) :: String.t()
   def key_id(key), do: Secrets.tag(key)
 
-  defp version(keys), do: keys |> Enum.map_join(&key_id/1) |> Secrets.tag()
-
   @doc """
-  Puts the keys for `name` in a new order: `order` lists their current
-  positions (as in `keys/1`) in the new order, and the first becomes the main
-  key. `version` is `key_list/1`'s for the list the caller saw; if the list
-  has changed since, or `order` isn't a reordering of it, nothing changes.
-
-  The key that last worked (`Iexcat.Keys`) is forgotten, so the next call
-  starts from the new first key.
+  Sorts the keys for `name` by the place of their id in `ids`. An unknown id
+  is ignored and a key that isn't listed goes last, so no key is lost. The
+  next call starts from the new first key.
   """
-  @spec reorder_keys(String.t(), [non_neg_integer()], String.t()) :: :ok | {:error, :stale}
-  def reorder_keys(name, order, version)
-      when name in @secret_names and is_list(order) and is_binary(version) do
+  @spec reorder_keys(String.t(), [String.t()]) :: :ok
+  def reorder_keys(name, ids) when name in @secret_names and is_list(ids) do
     write({:secrets_changed, name, self()}, fn row ->
-      keys = keys(name)
-
-      # === so whole-number floats, which Enum.at/2 rejects, never pass.
-      if version(keys) == version and Enum.sort(order) === Enum.to_list(0..(length(keys) - 1)//1) do
-        :ok = put_keys(row, name, Enum.map(order, &Enum.at(keys, &1)))
-        Keys.forget(name)
-      else
-        {:error, :stale}
-      end
+      place = fn key -> Enum.find_index(ids, &(&1 == key_id(key))) || length(ids) end
+      :ok = put_keys(row, name, Enum.sort_by(keys(name), place))
+      Keys.forget(name)
     end)
   end
 
   @doc """
-  Removes the key that `key_list/1` gave `id`. Removing the main key makes the
-  next key the main key. A key already gone, say removed on another device, is
-  left at that: nothing is written.
+  Removes the key that `key_list/1` gave `id`. A key already gone, say removed
+  on another device, is left at that: nothing is written.
   """
   @spec delete_key(String.t(), String.t()) :: :ok
   def delete_key(name, id) when name in @secret_names and is_binary(id) do
@@ -244,28 +219,34 @@ defmodule Iexcat.Settings do
   end
 
   @doc """
-  Makes `value` (trimmed) the main key for `name`. The other keys stay, in
-  order, as backups, and `value` is dropped from among them if it was
-  there. More than #{@max_backups + 1} keys in all is refused, and nothing is
-  written.
+  Adds `value` (trimmed) after the other keys for `name`, up to #{@max_keys} in all.
 
-  The key that last worked (`Iexcat.Keys`) is forgotten, so the next call
-  starts from the new main key.
+  With `first: true` it goes first instead, moved up if it was already saved,
+  and the next call starts from it.
   """
-  @spec put_first_key(String.t(), String.t()) :: :ok | {:error, :too_many}
-  def put_first_key(name, value) when name in @secret_names and is_binary(value) do
+  @spec add_key(String.t(), String.t(), first: boolean()) ::
+          :ok | {:error, :duplicate | :too_many}
+  def add_key(name, value, opts \\ []) when name in @secret_names and is_binary(value) do
     value = String.trim(value)
+    first? = Keyword.get(opts, :first, false)
 
     write({:secrets_changed, name, self()}, fn row ->
-      keys = [value | List.delete(keys(name), value)]
+      keys = keys(name)
+      others = List.delete(keys, value)
 
-      # No `:ok =` match: the Settings panel saves a pasted entry through
-      # here, and a crash would log the paste as the LiveView's last message.
-      if length(keys) > @max_backups + 1 do
-        {:error, :too_many}
-      else
-        put_keys(row, name, keys)
-        Keys.forget(name)
+      cond do
+        others != keys and not first? ->
+          {:error, :duplicate}
+
+        length(others) >= @max_keys ->
+          {:error, :too_many}
+
+        first? ->
+          :ok = put_keys(row, name, [value | others])
+          Keys.forget(name)
+
+        true ->
+          put_keys(row, name, keys ++ [value])
       end
     end)
   end
@@ -283,36 +264,6 @@ defmodule Iexcat.Settings do
       end
 
     update!(row, secrets: secrets)
-    :ok
-  end
-
-  @doc "The backup keys for `name`, in order, without the main key."
-  @spec backup_keys(String.t()) :: [String.t()]
-  def backup_keys(name) when name in @secret_names do
-    for blob <- row().secrets[backup_name(name)] || [],
-        {:ok, plain} <- [Secrets.decrypt(blob)],
-        do: plain
-  end
-
-  @doc "Adds a backup key after the others, encrypted like the main key. At most #{@max_backups}."
-  @spec add_backup_key(String.t(), String.t()) :: :ok | {:error, :duplicate | :too_many}
-  def add_backup_key(name, value) when name in @secret_names and is_binary(value) do
-    value = String.trim(value)
-
-    write({:secrets_changed, name, self()}, fn row ->
-      backups = backup_keys(name)
-
-      cond do
-        value == get_secret(name) or value in backups -> {:error, :duplicate}
-        length(backups) >= @max_backups -> {:error, :too_many}
-        true -> put_backups(row, name, backups ++ [value])
-      end
-    end)
-  end
-
-  defp put_backups(row, name, keys) do
-    blobs = Enum.map(keys, &Secrets.encrypt/1)
-    update!(row, secrets: Map.put(row.secrets, backup_name(name), blobs))
     :ok
   end
 

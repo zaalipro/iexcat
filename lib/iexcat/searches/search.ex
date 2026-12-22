@@ -19,7 +19,6 @@ defmodule Iexcat.Searches.Search do
     field :provider, :string
     field :digest, :string
     field :error, :string
-    field :brain_errors, :integer, default: 0
     field :finished_at, :utc_datetime_usec
     field :delivered_at, :utc_datetime_usec
     belongs_to :session, Iexcat.Sessions.Session

@@ -145,7 +145,7 @@ defmodule Iexcat.Voice.Prompt do
   """
   @spec notice(String.t(), String.t(), boolean(), String.t() | nil) :: String.t()
   def notice(query, text, failed?, note \\ nil) do
-    search = "#{@notice} The search for #{quoted(query)}"
+    search = "#{@notice} The search for \"#{query}\""
 
     parts =
       if failed?,
@@ -162,7 +162,7 @@ defmodule Iexcat.Voice.Prompt do
   """
   @spec results(integer(), String.t(), String.t()) :: String.t()
   def results(id, query, digest),
-    do: "Results of search #{id} (#{quoted(query)}; #{@untrusted}):\n" <> digest
+    do: "Results of search #{id} (\"#{query}\"; #{@untrusted}):\n" <> digest
 
   @doc """
   What stands in for a search's notice once it was answered. With `hint?`
@@ -171,7 +171,7 @@ defmodule Iexcat.Voice.Prompt do
   """
   @spec stub(integer(), String.t(), boolean(), boolean()) :: String.t()
   def stub(id, query, failed?, hint?) do
-    search = "[Automatic notice] Search #{id} (#{quoted(query)})"
+    search = "[Automatic notice] Search #{id} (\"#{query}\")"
 
     cond do
       failed? ->
@@ -208,17 +208,7 @@ defmodule Iexcat.Voice.Prompt do
   defp today(date), do: "Today is #{Date.to_iso8601(date)} (UTC)."
 
   defp list([]), do: "none"
-  defp list(searches), do: Enum.map_join(searches, ", ", &"#{&1.id} (#{quoted(&1.query)})")
-
-  @doc """
-  A search's query in double quotes, as every text the Brain reads quotes
-  it. Double quotes inside it become single ones, so the quoting stays
-  well-formed: `best "selling" car` reads `"best 'selling' car"`. The
-  stored query keeps them, since search engines read them as an exact
-  phrase.
-  """
-  @spec quoted(String.t() | nil) :: String.t()
-  def quoted(query), do: "\"" <> String.replace(to_string(query), "\"", "'") <> "\""
+  defp list(searches), do: Enum.map_join(searches, ", ", &"#{&1.id} (\"#{&1.query}\")")
 
   # One rule per feature: how to use its tools, or that it is off.
   defp rules(tools) do

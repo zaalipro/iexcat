@@ -7,9 +7,8 @@ defmodule Test.FakeBrave do
   old value back (or deletes it, when there was none) when the test exits.
   The test process gets FakeHttp's `{:http_request, name, req}` messages.
 
-  It answers `GET /res/v1/web/search`. Every answer carries
-  `x-ratelimit-reset`, and every error Brave's JSON error body, with the
-  detail "Refused by the fake Brave.". Options:
+  It answers `GET /res/v1/web/search`. Every error has Brave's JSON error
+  body, with the detail "Refused by the fake Brave.". Options:
 
     * `keys:` `%{key => :ok | {status, code} | {status, raw_body}}`. A key
       mapped to `{status, code}`, a code in capitals like Brave's, gets that
@@ -21,9 +20,10 @@ defmodule Test.FakeBrave do
     * `results:` `fn query -> [map] end` gives `web.results`, each map with
       `:title`, `:url` and `:description`. An empty list leaves out the
       `web` key. The default gives one result about the query.
-    * `reset:` the `x-ratelimit-reset` value (default `"1, 1419704"`).
     * `rate_limit_once:` answers the first request with a working key with
       429 `RATE_LIMITED`.
+    * `one_per_second:` answers a request with a working key with 429
+      `RATE_LIMITED` when it answered another less than a second before.
   """
 
   import ExUnit.Callbacks, only: [on_exit: 1, start_supervised!: 2]
@@ -32,13 +32,18 @@ defmodule Test.FakeBrave do
 
   @spec start(term(), keyword()) :: String.t()
   def start(name, opts) do
-    once = Keyword.get(opts, :rate_limit_once, false)
-    limit = start_supervised!({Agent, fn -> once end}, id: {__MODULE__, name})
+    limit =
+      cond do
+        opts[:rate_limit_once] -> :once
+        opts[:one_per_second] -> {:last, nil}
+        true -> nil
+      end
+
+    limit = start_supervised!({Agent, fn -> limit end}, id: {__MODULE__, name})
 
     server = %{
       keys: Keyword.get(opts, :keys, %{}),
       results: Keyword.get(opts, :results, &default_results/1),
-      reset: Keyword.get(opts, :reset, "1, 1419704"),
       limit: limit
     }
 
@@ -58,7 +63,7 @@ defmodule Test.FakeBrave do
   defp handle(%{method: "GET", path: "/res/v1/web/search"} = req, server) do
     case req.headers["x-subscription-token"] do
       nil ->
-        error(server, 422, "VALIDATION")
+        error(422, "VALIDATION")
 
       key ->
         case Map.get(server.keys, key, :ok) do
@@ -66,7 +71,7 @@ defmodule Test.FakeBrave do
             search(server, req.query["q"])
 
           {status, answer} ->
-            if code?(answer), do: error(server, status, answer), else: raw(status, answer)
+            if code?(answer), do: error(status, answer), else: raw(status, answer)
         end
     end
   end
@@ -82,8 +87,8 @@ defmodule Test.FakeBrave do
   defp raw(status, body), do: {status, [{"content-type", "text/html"}], body}
 
   defp search(server, query) do
-    if Agent.get_and_update(server.limit, &{&1, false}) do
-      error(server, 429, "RATE_LIMITED")
+    if Agent.get_and_update(server.limit, &limited/1) do
+      error(429, "RATE_LIMITED")
     else
       body = %{"type" => "search", "query" => %{"original" => query}}
 
@@ -93,15 +98,22 @@ defmodule Test.FakeBrave do
           results -> Map.put(body, "web", %{"type" => "search", "results" => results})
         end
 
-      {200, headers(server), Jason.encode!(body)}
+      {200, [{"content-type", "application/json"}], Jason.encode!(body)}
     end
   end
 
-  defp error(server, status, code) do
-    error = %{"code" => code, "status" => status, "detail" => "Refused by the fake Brave."}
-    {status, headers(server), Jason.encode!(%{"type" => "ErrorResponse", "error" => error})}
+  # Whether to refuse this request, and the limit's next state.
+  defp limited(:once), do: {true, nil}
+  defp limited(nil), do: {false, nil}
+
+  defp limited({:last, at}) do
+    now = System.monotonic_time(:millisecond)
+    if at != nil and now - at < 1_000, do: {true, {:last, at}}, else: {false, {:last, now}}
   end
 
-  defp headers(server),
-    do: [{"content-type", "application/json"}, {"x-ratelimit-reset", server.reset}]
+  defp error(status, code) do
+    error = %{"code" => code, "status" => status, "detail" => "Refused by the fake Brave."}
+    body = Jason.encode!(%{"type" => "ErrorResponse", "error" => error})
+    {status, [{"content-type", "application/json"}], body}
+  end
 end

@@ -1,10 +1,10 @@
 // Reorders a provider's saved keys in Settings: drag a bar by its handle, or
-// press Up or Down on the handle. The server renders the bars and owns the
-// order. On a drop the hook moves the bar into place right away and sends the
-// new order; each bar's id follows its key, so the server's patch finds the
-// bars already in place. If the server refuses (the list changed meanwhile),
-// the bars go back to the order it rendered (their data-pos). The hook also
-// keeps a double click from removing more than one key.
+// press Up or Down on the handle. On a drop the hook moves the bar into place
+// right away and sends the key ids in their new order. Each bar's id follows
+// its key, so the server's patch finds the bars already in place. If the
+// connection is lost, the bars go back to the order the server last rendered
+// (their data-pos). The hook also keeps a double click from removing more than
+// one key.
 
 const DRAG_PX = 4
 
@@ -63,21 +63,15 @@ export function moved(list, from, to) {
   return copy
 }
 
-export const announcement = (to, count) => `Moved to position ${to + 1} of ${count}.`
-
-// What a move comes to once the server answers. `results` is pushEventTo's
-// (Promise.allSettled of {reply, ref}); a lost connection is rejected.
-export function replyAnnouncement(results, to, count) {
-  const r = results?.[0]
-  if (r?.status !== "fulfilled") return "Couldn't save the order; it's back as it was."
-  return r.value?.reply?.ok
-    ? announcement(to, count)
-    : "Your keys changed; here is the current order."
-}
+// `results` is pushEventTo's (from Promise.allSettled): a lost connection is rejected.
+export const announcement = (results, to, count) =>
+  results[0]?.status === "fulfilled"
+    ? `Moved to position ${to + 1} of ${count}.`
+    : "Couldn't save the order; it's back as it was."
 
 const REMOVE = "[phx-click=remove_key]"
 
-const positions = bars => bars.map(bar => Number(bar.dataset.pos))
+const keyIds = bars => bars.map(bar => bar.dataset.key)
 
 export const KeyOrder = {
   mounted() {
@@ -108,8 +102,8 @@ export const KeyOrder = {
   },
 
   updated() {
-    // Another device changed the list mid-drag; the positions no longer hold.
-    if (this.drag && this.el.dataset.version !== this.drag.version) this.cancel()
+    // Another device changed the list mid-drag; the measured places no longer hold.
+    if (this.drag && String(keyIds(this.bars())) !== String(keyIds(this.drag.bars))) this.cancel()
   },
 
   destroyed() { this.release() },
@@ -134,7 +128,6 @@ export const KeyOrder = {
       // Layout positions (the list is their offsetParent), so bars still
       // settling from the last drop don't skew them.
       rects: bars.map(b => ({top: b.offsetTop, height: b.offsetHeight})),
-      version: this.el.dataset.version,
     }
     grip.addEventListener("pointermove", this.onMove)
     grip.addEventListener("pointerup", this.onUp)
@@ -188,9 +181,9 @@ export const KeyOrder = {
     this.release()
     if (!d?.lifted) return
     if (d.to === d.from) return this.settle(d)
-    const order = moved(positions(d.bars), d.from, d.to)
+    const ids = moved(keyIds(d.bars), d.from, d.to)
     this.settle(d, () => this.place(d.bar, d.to))
-    this.push(order, d.version, d.to)
+    this.push(ids, d.to)
   },
 
   cancel() {
@@ -231,11 +224,11 @@ export const KeyOrder = {
     if (to === null) return
     e.preventDefault()
     if (to === from || this.pending) return
-    const order = moved(positions(bars), from, to)
+    const ids = moved(keyIds(bars), from, to)
     this.flip(() => this.place(bar, to))
     // Moving the bar took the focus off its handle.
     grip.focus()
-    this.push(order, this.el.dataset.version, to, grip.id)
+    this.push(ids, to, grip.id)
   },
 
   place(bar, to) {
@@ -265,15 +258,14 @@ export const KeyOrder = {
     after?.()
   },
 
-  push(order, version, to, focusId) {
+  push(ids, to, focusId) {
     this.pending = true
-    this.pushEventTo(this.el, "reorder_keys", {provider: this.el.dataset.provider, order, version})
+    this.pushEventTo(this.el, "reorder_keys", {provider: this.el.dataset.provider, ids})
       .then(results => {
         this.pending = false
-        // The server's patch has landed by now: refused, it rendered the old
-        // (or another device's) order, which data-pos holds.
+        // The server's patch has landed by now, so data-pos holds the saved order.
         this.restore()
-        this.say(replyAnnouncement(results, to, order.length))
+        this.say(announcement(results, to, ids.length))
         const active = document.activeElement
         if (focusId && (active === document.body || this.el.contains(active))) {
           document.getElementById(focusId)?.focus()

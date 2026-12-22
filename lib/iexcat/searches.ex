@@ -14,12 +14,9 @@ defmodule Iexcat.Searches do
 
   alias Iexcat.Repo
   alias Iexcat.Searches.Search
-  alias Iexcat.Sessions.Message
 
   @max_query 400
-  @max_brain_errors 2
   @lost "It was cut off by a restart; ask again."
-  @unreadable "Its results couldn't be read out."
 
   @doc "Inserts a `running` search."
   @spec start(integer(), String.t()) :: Search.t()
@@ -47,23 +44,6 @@ defmodule Iexcat.Searches do
   @doc "The user dropped it, so it leaves the list and the queue."
   @spec cancel(Search.t()) :: Search.t()
   def cancel(%Search{} = search), do: save(search, status: "cancelled")
-
-  @doc """
-  Counts a Brain error while reading the search out. The second one marks a
-  search with results `failed`, so a short failure notice is read out instead
-  of the results. A failed or lost search is already that notice: it keeps
-  its status and its own failure text, and only the count changes.
-  """
-  @spec brain_error(Search.t()) :: Search.t()
-  def brain_error(%Search{brain_errors: count} = search) do
-    case count + 1 do
-      n when n >= @max_brain_errors and is_nil(search.error) ->
-        save(search, brain_errors: n, status: "failed", error: @unreadable)
-
-      n ->
-        save(search, brain_errors: n)
-    end
-  end
 
   @doc "The session's search with this id, or nil (also for another session's)."
   @spec get(integer(), integer()) :: Search.t() | nil
@@ -129,33 +109,6 @@ defmodule Iexcat.Searches do
   end
 
   @doc """
-  Deletes the session's `event` messages whose search isn't `delivered`, no
-  longer exists or isn't named at all. A crash during a delivery leaves one
-  behind, and its search is still queued, so the answer is read out again
-  later.
-  """
-  @spec delete_undelivered_events(integer()) :: :ok
-  def delete_undelivered_events(session_id) do
-    delivered =
-      from(s in Search,
-        where: s.session_id == ^session_id and s.status == "delivered",
-        select: s.id
-      )
-
-    # A row with no search id needs a test of its own: `NULL NOT IN (...)`
-    # is never true once a search of the session is delivered.
-    from(m in Message,
-      where: m.session_id == ^session_id and m.role == "event",
-      where:
-        is_nil(m.tool_args["search_id"]) or
-          m.tool_args["search_id"] not in subquery(delivered)
-    )
-    |> Repo.delete_all()
-
-    :ok
-  end
-
-  @doc """
   The query as it is stored, shown and searched: trimmed, every whitespace
   run (newlines included) made one space, and cut to #{@max_query}
   characters. Never raises: a number becomes its text, and any other term
@@ -172,16 +125,6 @@ defmodule Iexcat.Searches do
 
   def clean_query(query) when is_number(query), do: query |> to_string() |> clean_query()
   def clean_query(_query), do: ""
-
-  @doc """
-  `clean_query/1` with double quotes made single ones, lowercased: the key
-  that spots a repeated search. The model reads a query's double quotes as
-  single ones (`Iexcat.Voice.Prompt.quoted/1`), so it may ask again with
-  either.
-  """
-  @spec normalize(term()) :: String.t()
-  def normalize(query),
-    do: query |> clean_query() |> String.replace("\"", "'") |> String.downcase()
 
   defp save(search, changes) do
     search |> Ecto.Changeset.change(changes) |> Repo.update!() |> changed()

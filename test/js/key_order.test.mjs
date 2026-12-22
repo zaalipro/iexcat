@@ -1,8 +1,7 @@
 import {test, afterEach} from "node:test"
 import assert from "node:assert/strict"
 import {
-  targetIndex, clampOffset, shifts, slotTop, keyTarget, moved, announcement, replyAnnouncement,
-  KeyOrder,
+  targetIndex, clampOffset, shifts, slotTop, keyTarget, moved, announcement, KeyOrder,
 } from "../../assets/js/key_order.js"
 
 // Three 44 px bars 8 px apart, as getBoundingClientRect() reports them.
@@ -89,31 +88,22 @@ test("Up and Down move a key one place and stop at the ends", () => {
   assert.equal(keyTarget("ArrowLeft", 1, 3), null)
 })
 
-test("the order sent is the old positions in their new order", () => {
+test("a moved item takes its new place in the list", () => {
   assert.deepEqual(moved([0, 1, 2], 0, 2), [1, 2, 0])
   assert.deepEqual(moved([0, 1, 2], 2, 0), [2, 0, 1])
   assert.deepEqual(moved([0, 1, 2], 1, 1), [0, 1, 2])
   assert.deepEqual(moved(["a", "b"], 1, 0), ["b", "a"])
 })
 
-test("a move is announced by its new position", () => {
-  assert.equal(announcement(0, 3), "Moved to position 1 of 3.")
-  assert.equal(announcement(2, 3), "Moved to position 3 of 3.")
-})
-
-// pushEventTo resolves with Promise.allSettled results of {reply, ref}.
-test("a move is announced only once the server keeps it", () => {
-  const ok = [{status: "fulfilled", value: {reply: {ok: true}, ref: 1}}]
-  const refused = [{status: "fulfilled", value: {reply: {ok: false}, ref: 1}}]
+// pushEventTo resolves with Promise.allSettled results.
+test("a move is announced by its new position, once the server has it", () => {
+  const saved = [{status: "fulfilled", value: {reply: undefined, ref: 1}}]
   const lost = [{status: "rejected", reason: "timeout"}]
 
-  assert.equal(replyAnnouncement(ok, 1, 3), "Moved to position 2 of 3.")
-  assert.equal(
-    replyAnnouncement(refused, 1, 3),
-    "Your keys changed; here is the current order."
-  )
-  assert.equal(replyAnnouncement(lost, 1, 3), "Couldn't save the order; it's back as it was.")
-  assert.equal(replyAnnouncement([], 1, 3), "Couldn't save the order; it's back as it was.")
+  assert.equal(announcement(saved, 0, 3), "Moved to position 1 of 3.")
+  assert.equal(announcement(saved, 2, 3), "Moved to position 3 of 3.")
+  assert.equal(announcement(lost, 1, 3), "Couldn't save the order; it's back as it was.")
+  assert.equal(announcement([], 1, 3), "Couldn't save the order; it's back as it was.")
 })
 
 // The hook on a fake list. `send` gives an event to the list's listeners for
@@ -174,7 +164,7 @@ function mountList() {
 
   const el = {
     id: "keys",
-    dataset: {provider: "acme", version: "v1"},
+    dataset: {provider: "acme"},
     style: {setProperty(name, value) { this[name] = value }},
     offsetHeight: 0,
     addEventListener: (type, fn) => listeners.push({type, fn}),
@@ -196,7 +186,7 @@ function mountList() {
   const entries = ["a", "b", "c"].map((name, i) => {
     const bar = {
       name,
-      dataset: {pos: String(i)},
+      dataset: {pos: String(i), key: `id-${name}`},
       style: {},
       offsetTop: i * 52,
       offsetHeight: 44,
@@ -268,6 +258,11 @@ function mountList() {
       const entry = entries.find(en => en.grip === grip)
       return send(entry.gripListeners, "pointermove", grip, {pointerId: 1, clientY: 70, ...props})
     },
+    up: grip => {
+      const entry = entries.find(en => en.grip === grip)
+      return send([...entry.gripListeners], "pointerup", grip, {pointerId: 1})
+    },
+    drop: name => { domOrder = domOrder.filter(b => b.name !== name) },
     reply: async results => {
       resolvers.shift()(results)
       await Promise.resolve()
@@ -276,7 +271,7 @@ function mountList() {
   }
 }
 
-test("an arrow key moves the bar one place, keeps focus on its handle, and sends the new order with the list's version", () => {
+test("an arrow key moves the bar one place, keeps focus on its handle, and sends the key ids in their new order", () => {
   const {grips, order, pushes, key} = mountList()
   focused = grips.a
 
@@ -285,7 +280,7 @@ test("an arrow key moves the bar one place, keeps focus on its handle, and sends
   assert.deepEqual(order(), ["b", "a", "c"])
   assert.equal(focused, grips.a)
   assert.deepEqual(pushes, [
-    ["reorder_keys", {provider: "acme", order: [1, 0, 2], version: "v1"}],
+    ["reorder_keys", {provider: "acme", ids: ["id-b", "id-a", "id-c"]}],
   ])
 })
 
@@ -308,11 +303,11 @@ test("a second arrow key while the first waits for its reply is ignored", () => 
 
   assert.deepEqual(order(), ["b", "a", "c"])
   assert.deepEqual(pushes, [
-    ["reorder_keys", {provider: "acme", order: [1, 0, 2], version: "v1"}],
+    ["reorder_keys", {provider: "acme", ids: ["id-b", "id-a", "id-c"]}],
   ])
 })
 
-test("when the server refuses an order the bars go back to the rendered order and it is announced", async t => {
+test("when the connection is lost the bars go back to the rendered order and it is announced", async t => {
   t.mock.timers.enable({apis: ["setTimeout"]})
   const {grips, order, live, key, reply} = mountList()
   focused = grips.a
@@ -320,22 +315,39 @@ test("when the server refuses an order the bars go back to the rendered order an
   key(grips.a, {key: "ArrowDown"})
   assert.deepEqual(order(), ["b", "a", "c"])
 
-  await reply([{status: "fulfilled", value: {reply: {ok: false}, ref: 1}}])
+  await reply([{status: "rejected", reason: "timeout"}])
 
   assert.deepEqual(order(), ["a", "b", "c"])
   t.mock.timers.tick(100)
-  assert.equal(live.textContent, "Your keys changed; here is the current order.")
+  assert.equal(live.textContent, "Couldn't save the order; it's back as it was.")
 })
 
-test("a render that changes the list's version mid-drag cancels the drag and sends nothing", t => {
+test("dropping a dragged bar sends the key ids in their new order", t => {
   t.mock.timers.enable({apis: ["setTimeout"]})
-  const {hook, el, grips, pushes, down, move} = mountList()
+  const {grips, order, pushes, down, move, up} = mountList()
 
   down(grips.a, {clientY: 10})
   move(grips.a, {clientY: 70})
+  up(grips.a)
+
+  assert.deepEqual(order(), ["b", "a", "c"])
+  assert.deepEqual(pushes, [
+    ["reorder_keys", {provider: "acme", ids: ["id-b", "id-a", "id-c"]}],
+  ])
+  t.mock.timers.tick(250)
+})
+
+test("a key removed on another device mid-drag cancels the drag and sends nothing", t => {
+  t.mock.timers.enable({apis: ["setTimeout"]})
+  const {hook, el, grips, pushes, down, move, drop} = mountList()
+
+  down(grips.a, {clientY: 10})
+  move(grips.a, {clientY: 70})
+  // A check finishing also renders the list; the drag goes on.
+  hook.updated()
   assert.ok(hook.drag)
 
-  el.dataset.version = "v2"
+  drop("c")
   hook.updated()
 
   assert.equal(hook.drag, null)

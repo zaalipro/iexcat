@@ -4,7 +4,7 @@ defmodule Iexcat.CatalogTest do
   import Iexcat.Live, only: [retrying: 1]
   import Test.FakeHttp, only: [requests: 1]
 
-  alias Iexcat.{Catalog, Mcp, ProviderError, Settings}
+  alias Iexcat.{Catalog, ProviderError, Settings}
   alias Test.{FakeBrave, FakeMcp}
 
   # Rate-limit retries below can wait up to a minute per call.
@@ -12,7 +12,7 @@ defmodule Iexcat.CatalogTest do
 
   # Takes the secret's name, not the key, so a failing assertion never prints a key.
   defp cached?(kind, secret) do
-    :ets.member(Catalog, {kind, :crypto.hash(:sha256, Settings.get_secret(secret))})
+    :ets.member(Catalog, {kind, :crypto.hash(:sha256, hd(Settings.keys(secret)))})
   end
 
   test "lists need a stored key" do
@@ -75,7 +75,7 @@ defmodule Iexcat.CatalogTest do
 
     assert {:error,
             %ProviderError{provider: :cohere, kind: :auth, status: nil, detail: "key not valid"}} =
-             Catalog.cohere_check(Settings.get_secret("cohere"))
+             Catalog.cohere_check(hd(Settings.keys("cohere")))
 
     refute cached?(:cohere_check, "cohere")
   end
@@ -85,11 +85,8 @@ defmodule Iexcat.CatalogTest do
     key = "bk-catalog-0001"
     on_exit(fn -> :ets.delete(Catalog, {:brave_check, :crypto.hash(:sha256, key)}) end)
 
-    refute Catalog.brave_cached?(key)
     assert {:ok, :valid} = Catalog.brave_check(key)
     assert [%{query: %{"count" => "1"}}] = requests(:brave)
-    assert Catalog.brave_cached?(key)
-
     assert {:ok, :valid} = Catalog.brave_check(key)
     assert requests(:brave) == []
   end
@@ -100,7 +97,6 @@ defmodule Iexcat.CatalogTest do
 
     for _check <- 1..2 do
       assert {:error, %ProviderError{provider: :brave, kind: :auth}} = Catalog.brave_check(key)
-      refute Catalog.brave_cached?(key)
     end
 
     assert [_, _] = requests(:brave)
@@ -109,7 +105,6 @@ defmodule Iexcat.CatalogTest do
   test "a Tavily check is cached by URL and token" do
     url = FakeMcp.start(:mcp, tokens: ["th-a", "th-b"])
     other = FakeMcp.start(:other, tokens: ["th-a"])
-    Enum.each([url, other], &Mcp.forget/1)
 
     ids =
       for {u, token} <- [{url, "th-a"}, {url, "th-b"}, {other, "th-a"}],

@@ -58,18 +58,6 @@ defmodule Iexcat.Voice.EarsTest do
              Ears.finish(state)
   end
 
-  # A request with the made-up key would come back as :auth with status 401.
-  test "a language Cohere can't transcribe fails the turn without a request" do
-    :ok = Settings.put_secret("cohere", @fake)
-
-    for language <- ["ka", "ru"] do
-      state = cohere("cohere-transcribe-2.0", language) |> Ears.audio(loud(16_000))
-
-      assert {:error, %ProviderError{provider: :cohere, kind: :bad_request, status: nil}} =
-               Ears.finish(state)
-    end
-  end
-
   test "Groq turns still buffer and ask for a Groq key" do
     groq = fn ->
       Ears.begin(
@@ -134,7 +122,7 @@ defmodule Iexcat.Voice.EarsTest do
   @tag :cohere
   test "a rejected main Cohere key hands over to the backup, with the language detected" do
     :ok = Settings.put_secret("cohere", @fake)
-    :ok = Settings.add_backup_key("cohere", System.get_env("COHERE_API_KEY"))
+    :ok = Settings.add_key("cohere", System.get_env("COHERE_API_KEY"))
     %{pcm16k: pcm} = Test.Speech.say(@green)
 
     state = cohere("cohere-transcribe-2.0", nil) |> Ears.audio(pcm)

@@ -1,9 +1,9 @@
 defmodule Iexcat.SettingsTest do
   use Iexcat.DataCase
 
-  alias Iexcat.{Keys, Settings}
+  alias Iexcat.{Keys, Secrets, Settings}
 
-  defp masked(name), do: Enum.map(Settings.key_list(name).keys, & &1.masked)
+  defp masked(name), do: Enum.map(Settings.key_list(name), & &1.masked)
 
   test "defaults are returned when nothing is stored" do
     assert Settings.get()["memory"]["compact_at"] == 500_000
@@ -12,7 +12,7 @@ defmodule Iexcat.SettingsTest do
 
   test "tavily tokens and brave keys are stored like the other keys" do
     :ok = Settings.put_secret("tavily", "th-main-0001")
-    :ok = Settings.add_backup_key("tavily", "th-backup-0002")
+    :ok = Settings.add_key("tavily", "th-backup-0002")
     :ok = Settings.put_secret("brave", "BSAmainKey0003")
 
     assert Settings.keys("tavily") == ["th-main-0001", "th-backup-0002"]
@@ -25,7 +25,7 @@ defmodule Iexcat.SettingsTest do
 
   test "secrets are stored encrypted" do
     assert :ok = Settings.put_secret("groq", "gsk_abc123456789")
-    assert Settings.get_secret("groq") == "gsk_abc123456789"
+    assert hd(Settings.keys("groq")) == "gsk_abc123456789"
 
     %{rows: [[raw]]} = Repo.query!("SELECT secrets FROM settings WHERE id = 1")
     refute raw =~ "gsk_abc"
@@ -42,16 +42,14 @@ defmodule Iexcat.SettingsTest do
     assert masked("brain") == ["••••"]
   end
 
-  test "backup keys keep their order, refuse duplicates and stop at five" do
+  test "keys keep their order, refuse duplicates and stop at six" do
     assert Settings.keys("groq") == []
     assert masked("groq") == []
 
-    # A backup without a main key still counts.
-    assert :ok = Settings.add_backup_key("groq", "gsk_backup_one_1111")
-    assert Settings.keys("groq") == ["gsk_backup_one_1111"]
-
-    :ok = Settings.put_secret("groq", "gsk_main_key_0000")
-    assert :ok = Settings.add_backup_key("groq", "  gsk_backup_two_2222 ")
+    assert :ok = Settings.add_key("groq", "gsk_main_key_0000")
+    assert hd(Settings.keys("groq")) == "gsk_main_key_0000"
+    assert :ok = Settings.add_key("groq", "gsk_backup_one_1111")
+    assert :ok = Settings.add_key("groq", "  gsk_backup_two_2222 ")
 
     assert Settings.keys("groq") == [
              "gsk_main_key_0000",
@@ -61,13 +59,13 @@ defmodule Iexcat.SettingsTest do
 
     assert masked("groq") == ["gsk_••••0000", "gsk_••••1111", "gsk_••••2222"]
 
-    assert {:error, :duplicate} = Settings.add_backup_key("groq", "gsk_main_key_0000")
-    assert {:error, :duplicate} = Settings.add_backup_key("groq", "gsk_backup_two_2222")
+    assert {:error, :duplicate} = Settings.add_key("groq", "gsk_main_key_0000")
+    assert {:error, :duplicate} = Settings.add_key("groq", "gsk_backup_two_2222")
 
     for n <- 3..5,
-        do: assert(:ok = Settings.add_backup_key("groq", "gsk_backup_#{n}_#{n}#{n}#{n}#{n}"))
+        do: assert(:ok = Settings.add_key("groq", "gsk_backup_#{n}_#{n}#{n}#{n}#{n}"))
 
-    assert {:error, :too_many} = Settings.add_backup_key("groq", "gsk_backup_6_6666")
+    assert {:error, :too_many} = Settings.add_key("groq", "gsk_backup_6_6666")
     assert length(masked("groq")) == 6
 
     first_backup = Settings.key_id("gsk_backup_one_1111")
@@ -84,7 +82,7 @@ defmodule Iexcat.SettingsTest do
 
     # Each provider has its own list.
     assert Settings.keys("elevenlabs") == []
-    assert :ok = Settings.add_backup_key("brain", "sk-proj-Ab3dE_f9GhwXyz")
+    assert :ok = Settings.add_key("brain", "sk-proj-Ab3dE_f9GhwXyz")
     assert masked("brain") == ["••••wXyz"]
 
     %{rows: [[raw]]} = Repo.query!("SELECT secrets FROM settings WHERE id = 1")
@@ -95,21 +93,21 @@ defmodule Iexcat.SettingsTest do
   describe "the key list" do
     setup do
       :ok = Settings.put_secret("groq", "gsk_key_a_000000aaaa")
-      :ok = Settings.add_backup_key("groq", "gsk_key_b_000000bbbb")
-      :ok = Settings.add_backup_key("groq", "gsk_key_c_000000cccc")
+      :ok = Settings.add_key("groq", "gsk_key_b_000000bbbb")
+      :ok = Settings.add_key("groq", "gsk_key_c_000000cccc")
       Phoenix.PubSub.subscribe(Iexcat.PubSub, "settings")
       %{list: Settings.key_list("groq")}
     end
 
-    test "is masked, with ids and a version that reveal no key", %{list: list} do
-      assert Enum.map(list.keys, & &1.masked) == ["gsk_••••aaaa", "gsk_••••bbbb", "gsk_••••cccc"]
+    test "is masked, with ids that reveal no key", %{list: list} do
+      assert Enum.map(list, & &1.masked) == ["gsk_••••aaaa", "gsk_••••bbbb", "gsk_••••cccc"]
 
-      ids = Enum.map(list.keys, & &1.id)
+      ids = Enum.map(list, & &1.id)
       assert length(Enum.uniq(ids)) == 3
 
-      for token <- [list.version | ids] do
-        assert token =~ ~r/\A[0-9a-f]{16}\z/
-        refute token =~ "aaaa" or token =~ "gsk"
+      for id <- ids do
+        assert id =~ ~r/\A[0-9a-f]{16}\z/
+        refute id =~ "aaaa" or id =~ "gsk"
       end
 
       # Keyed by the encryption key, not a plain hash that a short key could
@@ -124,22 +122,11 @@ defmodule Iexcat.SettingsTest do
       Application.put_env(:iexcat, :encryption_key, :crypto.strong_rand_bytes(32))
       refute Settings.key_id(key) == hd(ids)
       Application.put_env(:iexcat, :encryption_key, original)
-
-      # Ids stay with their key; the version changes with the order.
-      :ok = Settings.reorder_keys("groq", [2, 0, 1], list.version)
-      reordered = Settings.key_list("groq")
-
-      assert Enum.map(reordered.keys, & &1.id) == [
-               Enum.at(ids, 2),
-               Enum.at(ids, 0),
-               Enum.at(ids, 1)
-             ]
-
-      refute reordered.version == list.version
     end
 
-    test "reorders, and the new first key is the main key", %{list: list} do
-      assert :ok = Settings.reorder_keys("groq", [1, 2, 0], list.version)
+    test "reorders by id, and the new first key is the main key", %{list: list} do
+      [a, b, c] = Enum.map(list, & &1.id)
+      assert :ok = Settings.reorder_keys("groq", [b, c, a])
       assert_received {:secrets_changed, "groq", _}
 
       assert Settings.keys("groq") == [
@@ -148,45 +135,30 @@ defmodule Iexcat.SettingsTest do
                "gsk_key_a_000000aaaa"
              ]
 
-      assert Settings.get_secret("groq") == "gsk_key_b_000000bbbb"
-      assert Settings.backup_keys("groq") == ["gsk_key_c_000000cccc", "gsk_key_a_000000aaaa"]
+      assert hd(Settings.keys("groq")) == "gsk_key_b_000000bbbb"
+      assert Enum.map(Settings.key_list("groq"), & &1.id) == [b, c, a]
     end
 
-    test "refuses a reorder of a list that changed since", %{list: list} do
-      :ok = Settings.add_backup_key("groq", "gsk_key_d_000000dddd")
-      assert_received {:secrets_changed, "groq", _}
+    # The list can change on another device before the new order arrives.
+    test "a reorder never loses, doubles or adds a key", %{list: list} do
+      [a, b, c] = Enum.map(list, & &1.id)
 
-      assert {:error, :stale} = Settings.reorder_keys("groq", [1, 0, 2], list.version)
-      assert {:error, :stale} = Settings.reorder_keys("groq", [1, 0, 2, 3], "0000000000000000")
-      refute_received {:secrets_changed, _, _}
-      assert hd(Settings.keys("groq")) == "gsk_key_a_000000aaaa"
-    end
-
-    test "refuses an order that isn't a permutation of the list", %{list: list} do
-      # Whole-number floats compare equal to integers under ==.
-      for order <- [
-            [0, 1],
-            [0, 1, 1],
-            [0, 1, 2, 3],
-            [1, 2, 3],
-            ["1", "0", "2"],
-            [],
-            [0, 1.0, 2],
-            [0.0, 1, 2]
+      for {order, result} <- [
+            {[c, "gone", a], [c, a, b]},
+            {[b, b, 1], [b, c, a]},
+            {[], [b, c, a]}
           ] do
-        assert {:error, :stale} = Settings.reorder_keys("groq", order, list.version)
+        assert :ok = Settings.reorder_keys("groq", order)
+        assert Enum.map(Settings.key_list("groq"), & &1.id) == result
       end
-
-      refute_received {:secrets_changed, _, _}
-      assert Settings.key_list("groq") == list
     end
 
     test "removing the first key promotes the next; removing the last clears it", %{list: list} do
-      [a, b, c] = Enum.map(list.keys, & &1.id)
+      [a, b, c] = Enum.map(list, & &1.id)
 
       assert :ok = Settings.delete_key("groq", a)
       assert_received {:secrets_changed, "groq", _}
-      assert Settings.get_secret("groq") == "gsk_key_b_000000bbbb"
+      assert hd(Settings.keys("groq")) == "gsk_key_b_000000bbbb"
       assert Settings.keys("groq") == ["gsk_key_b_000000bbbb", "gsk_key_c_000000cccc"]
 
       # Ids name keys, not places: one seen before a removal still works.
@@ -195,12 +167,12 @@ defmodule Iexcat.SettingsTest do
 
       assert :ok = Settings.delete_key("groq", b)
       assert Settings.keys("groq") == []
-      assert Settings.get_secret("groq") == nil
-      assert Settings.key_list("groq").keys == []
+      assert Settings.keys("groq") == []
+      assert Settings.key_list("groq") == []
     end
 
     test "removing a key that is already gone writes nothing", %{list: list} do
-      [a | _] = Enum.map(list.keys, & &1.id)
+      [a | _] = Enum.map(list, & &1.id)
       assert :ok = Settings.delete_key("groq", a)
       assert_received {:secrets_changed, "groq", _}
       # Encryption takes a fresh IV each time, so any write would show here.
@@ -217,44 +189,52 @@ defmodule Iexcat.SettingsTest do
       assert :ok = Keys.with_rotation("groq", Settings.keys("groq"), fn _key -> :ok end)
       assert Keys.in_use("groq", Settings.keys("groq")) == 0
 
-      :ok = Settings.reorder_keys("groq", [1, 0, 2], list.version)
+      :ok = Settings.reorder_keys("groq", list |> Enum.map(& &1.id) |> Enum.reverse())
       assert Keys.in_use("groq", Settings.keys("groq")) == nil
     end
   end
 
-  describe "put_first_key/2" do
+  test "keys saved by earlier versions are read and added to" do
+    secrets = %{
+      "groq" => Secrets.encrypt("gsk_main_key_0000"),
+      "groq_backups" => [Secrets.encrypt("gsk_backup_one_1111")]
+    }
+
+    Settings.update!(Settings.row(), secrets: secrets)
+    assert Settings.keys("groq") == ["gsk_main_key_0000", "gsk_backup_one_1111"]
+
+    :ok = Settings.add_key("groq", "gsk_backup_two_2222")
+    assert %{"groq" => _, "groq_backups" => [_, _]} = Settings.row().secrets
+  end
+
+  describe "add_key/3 with first: true" do
     setup do
-      :ok = Settings.put_secret("tavily", "th-a")
-      :ok = Settings.add_backup_key("tavily", "th-b")
+      :ok = Settings.add_key("tavily", "th-a")
+      :ok = Settings.add_key("tavily", "th-b")
       Phoenix.PubSub.subscribe(Iexcat.PubSub, "settings")
     end
 
-    test "makes the value the main key and keeps the others, in order, as backups" do
-      assert :ok = Settings.put_first_key("tavily", "  th-new\n")
+    test "puts the key first, or moves it up if it was saved" do
+      assert :ok = Settings.add_key("tavily", "  th-new\n", first: true)
       assert_received {:secrets_changed, "tavily", _}
       assert Settings.keys("tavily") == ["th-new", "th-a", "th-b"]
-      assert Settings.get_secret("tavily") == "th-new"
 
-      # A key already in the list moves to the top instead of being listed twice.
-      assert :ok = Settings.put_first_key("tavily", "th-b")
+      assert :ok = Settings.add_key("tavily", "th-b", first: true)
       assert Settings.keys("tavily") == ["th-b", "th-new", "th-a"]
-      assert Settings.backup_keys("tavily") == ["th-new", "th-a"]
     end
 
     test "refuses a seventh key and writes nothing" do
       for n <- 3..6 do
-        :ok = Settings.add_backup_key("tavily", "th-#{n}")
+        :ok = Settings.add_key("tavily", "th-#{n}")
         assert_received {:secrets_changed, "tavily", _}
       end
 
-      full = ["th-a", "th-b", "th-3", "th-4", "th-5", "th-6"]
-
-      assert {:error, :too_many} = Settings.put_first_key("tavily", "th-7")
+      assert {:error, :too_many} = Settings.add_key("tavily", "th-7", first: true)
       refute_received {:secrets_changed, _, _}
-      assert Settings.keys("tavily") == full
+      assert Settings.keys("tavily") == ["th-a", "th-b", "th-3", "th-4", "th-5", "th-6"]
 
       # One of the six moves up all the same.
-      assert :ok = Settings.put_first_key("tavily", "th-6")
+      assert :ok = Settings.add_key("tavily", "th-6", first: true)
       assert Settings.keys("tavily") == ["th-6", "th-a", "th-b", "th-3", "th-4", "th-5"]
     end
 
@@ -263,27 +243,27 @@ defmodule Iexcat.SettingsTest do
       assert :ok = Keys.with_rotation("tavily", Settings.keys("tavily"), fn _key -> :ok end)
       assert Keys.in_use("tavily", Settings.keys("tavily")) == 0
 
-      :ok = Settings.put_first_key("tavily", "th-c")
+      :ok = Settings.add_key("tavily", "th-c", first: true)
       assert Keys.in_use("tavily", Settings.keys("tavily")) == nil
     end
   end
 
   test "a key saved both as the main key and as a backup is listed once" do
     :ok = Settings.put_secret("brain", "sk_first_0000000001")
-    :ok = Settings.add_backup_key("brain", "sk_twice_0000000002")
+    :ok = Settings.add_key("brain", "sk_twice_0000000002")
     # Earlier versions could save a backup again as the main key.
     :ok = Settings.put_secret("brain", "sk_twice_0000000002")
 
     assert Settings.keys("brain") == ["sk_twice_0000000002"]
-    assert [%{masked: "sk_••••0002"}] = Settings.key_list("brain").keys
+    assert [%{masked: "sk_••••0002"}] = Settings.key_list("brain")
   end
 
   test "cohere keys are encrypted, masked and take backups" do
     assert :ok = Settings.put_secret("cohere", "coTestKeyAbcd1234")
-    assert Settings.get_secret("cohere") == "coTestKeyAbcd1234"
+    assert hd(Settings.keys("cohere")) == "coTestKeyAbcd1234"
     assert masked("cohere") == ["••••1234"]
 
-    assert :ok = Settings.add_backup_key("cohere", "coTestKeyBackup5678")
+    assert :ok = Settings.add_key("cohere", "coTestKeyBackup5678")
     assert Settings.keys("cohere") == ["coTestKeyAbcd1234", "coTestKeyBackup5678"]
     assert masked("cohere") == ["••••1234", "••••5678"]
 

@@ -86,15 +86,27 @@ defmodule Iexcat.Providers.BraveTest do
     assert ProviderError.message(e) == "Brave Search rejected the key. Update it in Settings."
   end
 
-  # The first wait is the reset value plus a random part of up to as much
-  # again, so searches limited together don't all try again together.
-  test "RATE_LIMITED waits the first x-ratelimit-reset value and up to as much again, then tries again" do
-    FakeBrave.start(:brave, rate_limit_once: true, reset: "1, 1419704")
+  # The random part keeps searches limited together from retrying together.
+  test "RATE_LIMITED waits 1 to 3 s, then tries again" do
+    FakeBrave.start(:brave, rate_limit_once: true)
     started = System.monotonic_time(:millisecond)
 
-    assert {:ok, [_]} = Brave.search("bk-1", "q", deadline: started + 10_000)
+    assert {:ok, [_]} = Brave.search("bk-1", "q", deadline: started + 20_000)
     assert [first, second] = requests(:brave)
-    assert (second.at - first.at) in 1_000..2_499
+    assert (second.at - first.at) in 1_000..3_499
+  end
+
+  # The fake allows one search a second, like Brave's low plans.
+  test "ten searches at once get through the limit of one a second" do
+    FakeBrave.start(:brave, one_per_second: true)
+    deadline = System.monotonic_time(:millisecond) + 60_000
+
+    results =
+      1..10
+      |> Enum.map(&Task.async(fn -> Brave.search("bk-1", "q#{&1}", deadline: deadline) end))
+      |> Task.await_many(70_000)
+
+    assert Enum.count(results, &match?({:ok, _}, &1)) >= 8
   end
 
   test "without a deadline RATE_LIMITED is returned at once" do
@@ -106,57 +118,15 @@ defmodule Iexcat.Providers.BraveTest do
     assert [_] = requests(:brave)
   end
 
-  test "a wait that would end past the deadline isn't taken" do
-    FakeBrave.start(:brave, rate_limit_once: true, reset: "1, 1419704")
-    deadline = System.monotonic_time(:millisecond) + 500
+  # The wait and the request after it must fit before the deadline.
+  test "with 8 s or less to go RATE_LIMITED is returned at once" do
+    FakeBrave.start(:brave, rate_limit_once: true)
+    deadline = System.monotonic_time(:millisecond) + 8_000
 
     assert {:error, %ProviderError{kind: :rate_limited}} =
              Brave.search("bk-1", "q", deadline: deadline)
 
     assert [_] = requests(:brave)
-  end
-
-  # Each wait is the reset value (1 s here) plus a random part of up to
-  # reset × 2^attempt: up to 2 s, then 3 s, then 5 s. Retries go on while
-  # the wait and 5 s for the request still end before the deadline, so
-  # 8.5 s allows one to three of them.
-  test "each repeat may wait longer: the random part doubles" do
-    FakeBrave.start(:brave, keys: %{"bk-1" => {429, "RATE_LIMITED"}}, reset: "1, 1419704")
-    started = System.monotonic_time(:millisecond)
-
-    assert {:error, %ProviderError{kind: :rate_limited}} =
-             Brave.search("bk-1", "q", deadline: started + 8_500)
-
-    reqs = requests(:brave)
-    assert length(reqs) in 2..4
-
-    gaps = reqs |> Enum.map(& &1.at) |> Enum.chunk_every(2, 1, :discard)
-
-    for {[earlier, later], attempt} <- Enum.with_index(gaps) do
-      assert later - earlier >= 1_000
-      assert later - earlier < 1_000 * (1 + Integer.pow(2, attempt)) + 500
-    end
-  end
-
-  # The request after the wait must be able to finish before the deadline.
-  test "a retry needs 5 s to spare after its wait" do
-    FakeBrave.start(:brave, rate_limit_once: true, reset: "1, 1419704")
-    deadline = System.monotonic_time(:millisecond) + 5_500
-
-    assert {:error, %ProviderError{kind: :rate_limited}} =
-             Brave.search("bk-1", "q", deadline: deadline)
-
-    assert [_] = requests(:brave)
-  end
-
-  # A reset of 0 would otherwise retry at once, again and again, until the deadline.
-  test "a reset under a second still waits a second" do
-    FakeBrave.start(:brave, rate_limit_once: true, reset: "0, 1419704")
-    started = System.monotonic_time(:millisecond)
-
-    assert {:ok, [_]} = Brave.search("bk-1", "q", deadline: started + 10_000)
-    assert [first, second] = requests(:brave)
-    assert (second.at - first.at) in 1_000..2_499
   end
 
   # A 429 without Brave's code may be a proxy's: nothing says when to retry.
@@ -207,19 +177,5 @@ defmodule Iexcat.Providers.BraveTest do
     assert [first, second] = requests(:brave)
     assert first.query["count"] == "1"
     assert second.query["count"] == "1"
-  end
-
-  # Mint would put such a header value, key and all, into its error message.
-  test "a key a header can't carry is refused without a request" do
-    FakeBrave.start(:brave, [])
-
-    for key <- ["bk-one\ntwo", "bk-café", ""] do
-      assert {:error, %ProviderError{provider: :brave, kind: :auth, detail: detail}} =
-               Brave.search(key, "q")
-
-      refute detail =~ "bk-"
-    end
-
-    assert requests(:brave) == []
   end
 end

@@ -412,22 +412,6 @@ defmodule Iexcat.Voice.SessionServerTest do
 
   defp no_groq_key, do: ProviderError.message(%ProviderError{provider: :groq, kind: :auth})
 
-  # Another client: it forwards what the session sends it as {:tab, event}
-  # and sends the session the {:client, event} the test gives it.
-  defp start_tab(pid) do
-    test = self()
-    start_supervised!({Task, fn -> tab(pid, test) end}, id: :tab)
-  end
-
-  defp tab(pid, test) do
-    receive do
-      {:session_event, event} -> send(test, {:tab, event})
-      {:client, event} -> SessionServer.client(pid, event)
-    end
-
-    tab(pid, test)
-  end
-
   defp put_groq_brain do
     brain = Iexcat.Live.groq_brain()
     :ok = Settings.put_secret("brain", brain.api_key)

@@ -12,14 +12,6 @@ defmodule Iexcat.Providers.CohereTest do
     for language <- ["ka", "ru"], do: refute(Cohere.supported_language?(language))
   end
 
-  test "a language Cohere can't transcribe is refused without a request" do
-    assert {:error, %ProviderError{provider: :cohere, kind: :bad_request, status: nil} = e} =
-             Cohere.transcribe(@fake, "RIFF", "cohere-transcribe-2.0", "ka")
-
-    assert e.detail =~ ~s("ka")
-    assert ProviderError.message(e) =~ "Cohere couldn't handle the request"
-  end
-
   test "Cohere error bodies map to the kinds the UI explains" do
     e =
       ProviderError.from_response(:cohere, 401, %{"id" => "x", "message" => "invalid api token"})

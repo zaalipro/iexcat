@@ -25,7 +25,7 @@ defmodule Iexcat.Providers.Tavily do
   def search(url, token, query) do
     args = %{"query" => query, "max_results" => 5, "include_answer" => "basic"}
 
-    with {:ok, result} <- Mcp.call_tool(url, token, @tool, args, provider: :tavily) do
+    with {:ok, result} <- Mcp.call_tool(url, token, @tool, args) do
       case payload(result) do
         %{} = payload ->
           {:ok, %{answer: answer(payload["answer"]), results: results(payload["results"])}}
@@ -44,7 +44,7 @@ defmodule Iexcat.Providers.Tavily do
   @doc "Checks that the server offers `tavily_search`."
   @spec check(String.t(), String.t()) :: {:ok, :ready} | {:error, ProviderError.t()}
   def check(url, token) do
-    with {:ok, tools} <- Mcp.list_tools(url, token, provider: :tavily) do
+    with {:ok, tools} <- Mcp.list_tools(url, token) do
       if Enum.any?(tools, &match?(%{"name" => @tool}, &1)) do
         {:ok, :ready}
       else

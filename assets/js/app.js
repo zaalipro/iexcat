@@ -31,7 +31,6 @@ import {VoiceShortcuts} from "./shortcuts"
 import {LiveFile} from "./live_file"
 import {KeyOrder} from "./key_order"
 import {SidebarMenu} from "./sidebar_menu"
-import {bindFocus} from "./focus"
 
 // Unsubmitted keys belong to their own field, not the LiveView render tree.
 const ApiKey = {
@@ -54,9 +53,6 @@ const liveSocket = new LiveSocket("/live", Socket, {
 topbar.config({barColors: {0: "#EC4E14"}, shadowColor: "rgba(0, 0, 0, .3)"})
 window.addEventListener("phx:page-loading-start", _info => topbar.show(300))
 window.addEventListener("phx:page-loading-stop", _info => topbar.hide())
-
-// The focus a Settings patch drops goes where Settings says.
-bindFocus()
 
 // connect if there are any LiveViews on the page
 liveSocket.connect()

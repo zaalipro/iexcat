@@ -15,8 +15,8 @@ defmodule IexcatWeb.SettingsComponent do
   `preview_url` in the browser; nothing is synthesised.
 
   Web search's Tavily server is pasted from `~/.claude.json`
-  (`Iexcat.Mcp.Paste`) or typed as a URL and a token. Its tokens, and
-  Brave Search's keys, are key bars like the others.
+  (`Iexcat.Mcp.Paste`). Its tokens, and Brave Search's keys, are key bars
+  like the others.
   """
   use IexcatWeb, :live_component
 
@@ -26,18 +26,8 @@ defmodule IexcatWeb.SettingsComponent do
 
   @key_names ~w(groq elevenlabs cohere brain tavily brave)
   @max_keys 6
-  @stale_note "Your keys changed; here is the current order."
   @custom "__custom__"
 
-  # Brave's low plans allow about one request a second, so its key checks,
-  # each a search, are spaced out.
-  @brave_gap_ms 1_100
-
-  # The credential fields of each Tavily form, cleared after every submit.
-  @tavily_inputs %{
-    "paste" => ["tavily-paste-input"],
-    "manual" => ["tavily-url-input", "tavily-token-input"]
-  }
   @tavily_example """
   "tavily": {
     "type": "http",
@@ -159,16 +149,8 @@ defmodule IexcatWeb.SettingsComponent do
   end
 
   @impl true
-  def update(%{refresh_key: name}, socket) do
-    ids = fn socket -> MapSet.new(socket.assigns.keys[name].keys, & &1.id) end
-    before = ids.(socket)
-    socket = socket |> assign(brain_test: nil) |> refresh_keys()
-
-    # When another device only reordered the keys, their checks still hold.
-    # An earlier refresh may already list a new key, so look for unchecked keys too.
-    unchecked? = Enum.any?(ids.(socket), &(not Map.has_key?(socket.assigns.statuses[name], &1)))
-    {:ok, if(ids.(socket) == before and not unchecked?, do: socket, else: recheck(socket, name))}
-  end
+  def update(%{refresh_key: name}, socket),
+    do: {:ok, socket |> assign(brain_test: nil) |> refresh_keys() |> recheck(name)}
 
   def update(assigns, socket) do
     socket = assign(socket, assigns)
@@ -194,19 +176,17 @@ defmodule IexcatWeb.SettingsComponent do
 
   @impl true
   def handle_event(
-        event,
-        %{"intent" => event, "provider" => name, "api_key" => raw} = params,
+        "save_key",
+        %{"intent" => "save_key", "provider" => name, "api_key" => raw} = params,
         socket
       )
-      when event in ~w(save_key add_backup) and name in @key_names and is_binary(raw) and
-             not is_map_key(params, "_target") do
+      when name in @key_names and is_binary(raw) and not is_map_key(params, "_target") do
     value = String.trim(raw)
-    kind = if event == "save_key", do: "key", else: "backup"
 
     socket =
       socket
-      |> push_event("clear-api-key", %{id: "#{name}-#{kind}-input"})
-      |> put_note(name, kind, nil)
+      |> push_event("clear-api-key", %{id: "#{name}-key-input"})
+      |> put_note(name, nil)
 
     cond do
       value == "" or String.contains?(value, "••••") ->
@@ -214,104 +194,77 @@ defmodule IexcatWeb.SettingsComponent do
 
       Auth.verify_password(value) or (raw != value and Auth.verify_password(raw)) ->
         note = "Use a provider #{noun(name)}, not your sign-in password."
-        {:noreply, put_note(socket, name, kind, note)}
+        {:noreply, put_note(socket, name, note)}
 
       # No header can carry it, so each check would say it was rejected.
       name in ~w(tavily brave) and not Mcp.sendable?(value) ->
         note = "Enter only the #{noun(name)}, without \"Bearer\" or spaces."
-        {:noreply, put_note(socket, name, kind, note)}
-
-      event == "save_key" and value == Settings.get_secret(name) ->
-        {:noreply, socket}
+        {:noreply, put_note(socket, name, note)}
 
       true ->
-        {:noreply, save_credential(socket, name, kind, value)}
+        {:noreply, save_credential(socket, name, value)}
     end
   end
 
   # Old tabs can still send change events without a submit button.
-  def handle_event(event, _params, socket) when event in ~w(save_key add_backup),
-    do: {:noreply, socket}
+  def handle_event("save_key", _params, socket), do: {:noreply, socket}
 
   # The id names the key, not its place, so a list that changed since this page
   # showed it (an earlier Remove still unanswered, a reorder, another device)
   # loses the key that was clicked and no other.
   def handle_event("remove_key", %{"provider" => name, "id" => id}, socket)
       when name in @key_names and is_binary(id) do
-    index = Enum.find_index(socket.assigns.keys[name].keys, &(&1.id == id)) || 0
     :ok = Settings.delete_key(name, id)
-
-    socket =
-      socket
-      |> put_note(name, "backup", nil)
-      |> keys_saved(name)
-      |> focus_after_remove(name, index)
+    socket = socket |> put_note(name, nil) |> keys_saved()
 
     {:noreply, if(name == "groq", do: check_groq_mouth(socket), else: socket)}
   end
 
-  # From the KeyOrder hook, which has already moved the bars; the reply tells
-  # it whether to keep them there. Statuses follow the keys by id.
-  def handle_event(
-        "reorder_keys",
-        %{"provider" => name, "order" => order, "version" => version},
-        socket
-      )
-      when name in @key_names and is_list(order) and is_binary(version) do
-    case Settings.reorder_keys(name, order, version) do
-      :ok -> {:reply, %{ok: true}, keys_saved(socket, name)}
-      {:error, :stale} -> {:reply, %{ok: false}, stale(socket, name)}
+  # From the KeyOrder hook, which has already moved the bars. Statuses follow
+  # the keys by id.
+  def handle_event("reorder_keys", %{"provider" => name, "ids" => ids}, socket)
+      when name in @key_names and is_list(ids) do
+    :ok = Settings.reorder_keys(name, ids)
+    {:noreply, keys_saved(socket)}
+  end
+
+  # The Tavily server, pasted from ~/.claude.json. This event carries the
+  # paste, and a crash would log it. Phoenix filters it there because the
+  # field's name contains "token"; a nested name's brackets are URL-encoded,
+  # so the filter wouldn't find "token=" in one.
+  def handle_event("save_tavily_paste", %{"config_token" => raw}, socket) when is_binary(raw) do
+    socket = push_event(socket, "clear-api-key", %{id: "tavily-paste-input"})
+
+    with {:ok, %{url: url, token: token}} <- Paste.parse(raw),
+         :ok <- not_password(token),
+         :ok <- first_token(token) do
+      :ok = Settings.put(["search", "tavily_url"], url)
+
+      {:noreply,
+       socket
+       |> put_note("tavily_paste", nil)
+       |> keys_saved()
+       |> recheck("tavily")
+       |> after_save([["search", "tavily_url"]])}
+    else
+      {:error, message} -> {:noreply, put_note(socket, "tavily_paste", message)}
     end
   end
 
-  def handle_event("reorder_keys", _params, socket), do: {:reply, %{ok: false}, socket}
-
-  # The Tavily server, pasted from ~/.claude.json or typed as a URL and a
-  # token. These events carry the paste, and a crash would log the event as
-  # the process's last message. Phoenix filters it there only while the
-  # field names are flat and contain "token" or "api_key": the brackets of
-  # a nested name are URL-encoded, so the filter wouldn't find "token=".
-  def handle_event("save_tavily_paste", %{"config_token" => raw}, socket) when is_binary(raw) do
-    parsed =
-      with {:ok, server} <- Paste.parse(raw),
-           :ok <- not_password(server.token, server.token),
-           do: {:ok, server}
-
-    {:noreply, save_tavily(socket, "paste", parsed)}
-  end
-
-  def handle_event("save_tavily_manual", %{"url_token" => url, "api_key" => raw}, socket)
-      when is_binary(url) and is_binary(raw) do
-    {url, token} = {String.trim(url), String.trim(raw)}
-
-    parsed =
-      with :ok <- not_password(token, raw),
-           :ok <- Paste.validate(url, token),
-           do: {:ok, %{url: url, token: token}}
-
-    {:noreply, save_tavily(socket, "manual", parsed)}
-  end
-
-  def handle_event(event, _params, socket)
-      when event in ~w(save_tavily_paste save_tavily_manual),
-      do: {:noreply, socket}
+  def handle_event("save_tavily_paste", _params, socket), do: {:noreply, socket}
 
   # Keeps the tokens, so they can be removed or used with the next server.
   # A check still running against the old server is cancelled, so its
-  # lines can't land on the kept tokens. Which protocol the old server
-  # speaks is forgotten, so saving it again starts afresh.
+  # lines can't land on the kept tokens.
   def handle_event("change_tavily", _params, socket) do
-    url = Settings.get()["search"]["tavily_url"]
     :ok = Settings.put(["search", "tavily_url"], nil)
-    socket = cancel_async(socket, :tavily)
-    if is_binary(url), do: Mcp.forget(url)
 
     {:noreply,
      socket
-     |> clear_tavily_notes()
+     |> cancel_async(:tavily)
+     |> put_note("tavily_paste", nil)
      |> recheck("tavily")
-     |> after_save([["search", "tavily_url"]])
-     |> focus("tavily-paste-input")}
+     |> after_save([["search", "tavily_url"]])}
   end
 
   def handle_event("save", %{"s" => %{} = params}, socket) do
@@ -582,11 +535,8 @@ defmodule IexcatWeb.SettingsComponent do
   defp no_tavily_server?, do: trimmed(Settings.get()["search"]["tavily_url"]) in [nil, ""]
 
   # No catch-all: a provider missing here crashes into the :exit clause
-  # instead of sending its key to another provider. Public for its test:
-  # a Tavily server cleared before the check reads it is a race that no
-  # test can time through the page.
-  @doc false
-  def check_all(name, keys) do
+  # instead of sending its key to another provider.
+  defp check_all(name, keys) do
     results =
       case name do
         "groq" ->
@@ -619,18 +569,17 @@ defmodule IexcatWeb.SettingsComponent do
     if trimmed(url) in [nil, ""], do: [], else: Enum.map(keys, &Catalog.tavily_check(url, &1))
   end
 
-  # One key after another, with a pause before each check that makes a
-  # request once an earlier one has: two in a row would hit Brave's limit
-  # of about one a second and show a rate limit for a good key.
-  defp brave_checks(keys) do
-    {results, _requested?} =
-      Enum.map_reduce(keys, false, fn key, requested? ->
-        cached? = Catalog.brave_cached?(key)
-        if requested? and not cached?, do: Process.sleep(@brave_gap_ms)
-        {Catalog.brave_check(key), requested? or not cached?}
-      end)
+  # Each check is a search, and Brave's low plans allow about one a second.
+  defp brave_checks([first | rest]) do
+    result = Catalog.brave_check(first)
 
-    results
+    results =
+      for key <- rest do
+        Process.sleep(1_100)
+        Catalog.brave_check(key)
+      end
+
+    [result | results]
   end
 
   # Models and voices from the first key whose plan check worked.
@@ -882,131 +831,35 @@ defmodule IexcatWeb.SettingsComponent do
   defp put_statuses(socket, name, statuses),
     do: update(socket, :statuses, &Map.put(&1, name, statuses))
 
-  defp put_note(socket, name, kind, note),
-    do: update(socket, :key_notes, &Map.put(&1, {name, kind}, note))
+  # Notes by provider, plus "tavily_paste" for the server's paste box.
+  defp put_note(socket, name, note),
+    do: update(socket, :key_notes, &Map.put(&1, name, note))
 
-  # The paste form, for a first key. Another device may have saved one since
-  # this page showed the form, so any saved meanwhile stay as backups.
-  defp save_credential(socket, name, "key", value) do
-    case Settings.put_first_key(name, value) do
+  defp save_credential(socket, name, value) do
+    case Settings.add_key(name, value) do
       :ok ->
-        socket
-        |> assign(brain_test: nil)
-        |> keys_saved(name)
-        |> recheck(name)
-        |> focus_after_first(name)
-
-      # The list replaces the form, so the note goes under the list.
-      {:error, :too_many} ->
-        socket |> refresh_keys() |> put_note(name, "order", too_many(name))
-    end
-  end
-
-  defp save_credential(socket, name, "backup", value) do
-    case Settings.add_backup_key(name, value) do
-      :ok ->
-        socket |> keys_saved(name) |> recheck(name) |> focus_when_full(name)
+        socket |> assign(brain_test: nil) |> keys_saved() |> recheck(name)
 
       {:error, :duplicate} ->
-        put_note(socket, name, "backup", "That #{noun(name)} is already saved.")
+        put_note(socket, name, "That #{noun(name)} is already saved.")
 
       {:error, :too_many} ->
-        put_note(socket, name, "backup", too_many(name))
+        put_note(socket, name, "You can keep up to #{@max_keys} #{noun(name)}s.")
     end
   end
-
-  # The server's patch can take the focused control off the page: a paste form,
-  # the Add form, a Remove button or "Change server". assets/js/focus.js then
-  # focuses `id`, if it was the keyboard's focus that dropped.
-  defp focus(socket, id), do: push_event(socket, "focus", %{id: id})
-
-  # A key's handle, never its Remove: a second Enter there would remove it too.
-  defp focus_handle(socket, name, key), do: focus(socket, "#{name}-key-#{key.id}-move")
-
-  # A key just saved goes first, and the Add field takes the focus. A full list
-  # has none (six tokens kept for a new server, or five keys saved on another
-  # device meanwhile), so then that key's handle.
-  defp focus_after_first(socket, name) do
-    keys = socket.assigns.keys[name].keys
-
-    if length(keys) == @max_keys,
-      do: focus_handle(socket, name, hd(keys)),
-      else: focus(socket, "#{name}-backup-input")
-  end
-
-  # The sixth key takes the Add form away.
-  defp focus_when_full(socket, name) do
-    keys = socket.assigns.keys[name].keys
-
-    if length(keys) == @max_keys,
-      do: focus_handle(socket, name, List.last(keys)),
-      else: socket
-  end
-
-  # To the key now in the removed one's place, else the one above. A single
-  # key has no handle, so then to the Add field, and with none left to the
-  # field that takes a new one.
-  defp focus_after_remove(socket, name, index) do
-    case socket.assigns.keys[name].keys do
-      [] -> focus(socket, paste_input(name))
-      [_key] -> focus(socket, "#{name}-backup-input")
-      keys -> focus_handle(socket, name, Enum.at(keys, index) || List.last(keys))
-    end
-  end
-
-  # With no Tavily server, its token list goes with the last token, and the
-  # server's paste field is what's left.
-  defp paste_input("tavily"),
-    do: if(no_tavily_server?(), do: "tavily-paste-input", else: "tavily-key-input")
-
-  defp paste_input(name), do: "#{name}-key-input"
-
-  defp too_many(name), do: "You can keep up to #{@max_keys} #{noun(name)}s."
 
   # What a provider's notes and key list call its keys: Tavily's are tokens.
   defp noun("tavily"), do: "token"
   defp noun(_name), do: "key"
 
-  # Saves a Tavily server from `form` ("paste" or "manual"): the token goes
-  # first among the saved ones, then the URL is saved. Either way the
-  # form's credential fields are cleared. An error shows in the form's
-  # note; a save clears both forms' notes, so neither comes back with the
-  # forms. The server may have changed since its URL was last used, so
-  # which protocol it speaks is asked again.
-  defp save_tavily(socket, form, parsed) do
-    with {:ok, %{url: url, token: token}} <- parsed,
-         :ok <- first_token(token) do
-      Settings.put(["search", "tavily_url"], url)
-      Mcp.forget(url)
-
-      socket
-      |> clear_tavily(form)
-      |> clear_tavily_notes()
-      |> keys_saved("tavily")
-      |> recheck("tavily")
-      |> after_save([["search", "tavily_url"]])
-      |> focus_after_first("tavily")
-    else
-      {:error, message} -> socket |> clear_tavily(form) |> put_note("tavily", form, message)
-    end
-  end
-
-  defp clear_tavily(socket, form),
-    do: Enum.reduce(@tavily_inputs[form], socket, &push_event(&2, "clear-api-key", %{id: &1}))
-
-  defp clear_tavily_notes(socket),
-    do: socket |> put_note("tavily", "paste", nil) |> put_note("tavily", "manual", nil)
-
-  # Like the key forms, this checks the field as typed too: a password
-  # manager fills in a sign-in password with any space at its ends.
-  defp not_password(token, typed) do
-    if Auth.verify_password(token) or (typed != token and Auth.verify_password(typed)),
+  defp not_password(token) do
+    if Auth.verify_password(token),
       do: {:error, "Use your Tavily token, not your sign-in password."},
       else: :ok
   end
 
   defp first_token(token) do
-    case Settings.put_first_key("tavily", token) do
+    case Settings.add_key("tavily", token, first: true) do
       :ok ->
         :ok
 
@@ -1015,11 +868,7 @@ defmodule IexcatWeb.SettingsComponent do
     end
   end
 
-  defp keys_saved(socket, name),
-    do: socket |> put_note(name, "order", nil) |> refresh_keys() |> saved()
-
-  defp stale(socket, name),
-    do: socket |> refresh_keys() |> put_note(name, "order", @stale_note)
+  defp keys_saved(socket), do: socket |> refresh_keys() |> saved()
 
   # Turns `{key_id, result}` checks into status lines.
   defp put_checks(socket, name, checks, line) do
@@ -1062,13 +911,14 @@ defmodule IexcatWeb.SettingsComponent do
   defp tavily_line({:ok, :ready}), do: "Works. tavily_search ready."
   defp brave_line({:ok, :valid}), do: "Works."
 
-  # Every provider's saved keys (Settings.key_list/1), with the position of
-  # the key that last worked.
+  # Every provider's saved keys (Settings.key_list/1), marking the one that
+  # last worked.
   defp refresh_keys(socket) do
     keys =
       Map.new(@key_names, fn name ->
         in_use = Keys.in_use(name, Settings.keys(name))
-        {name, Map.put(Settings.key_list(name), :in_use, in_use)}
+        list = Enum.with_index(Settings.key_list(name), &Map.put(&1, :in_use, &2 == in_use))
+        {name, list}
       end)
 
     assign(socket, keys: keys)
@@ -1272,120 +1122,39 @@ defmodule IexcatWeb.SettingsComponent do
   end
 
   attr :name, :string, required: true
-  attr :label, :string, required: true, doc: ~s(the provider, as in "Groq")
-  attr :noun, :string, default: "key"
-  attr :placeholder, :string, required: true
-  attr :note, :string, default: nil
-  attr :myself, :any, required: true
-  attr :backup, :boolean, default: false
-
-  defp key_form(assigns) do
-    %{label: label, noun: noun, backup: backup} = assigns
-
-    assigns =
-      assign(assigns,
-        form: to_form(%{"provider" => assigns.name, "api_key" => ""}),
-        prefix: assigns.name <> if(backup, do: "-backup", else: "-key"),
-        intent: if(backup, do: "add_backup", else: "save_key"),
-        # "Groq API key" or "Tavily token"; "Add a Groq key" or "Add a Tavily token".
-        field_label:
-          cond do
-            backup -> "Add a #{label} #{noun}"
-            noun == "key" -> "#{label} API key"
-            true -> "#{label} #{noun}"
-          end
-      )
-
-    ~H"""
-    <.form
-      for={@form}
-      id={"#{@prefix}-form"}
-      class={["key-form", @backup && "bk-add"]}
-      method="post"
-      autocomplete="off"
-      phx-auto-recover="ignore"
-      phx-submit={@intent}
-      phx-target={@myself}
-    >
-      <.input type="hidden" id={"#{@prefix}-provider"} field={@form[:provider]} />
-      <.input
-        type="password"
-        field={@form[:api_key]}
-        id={"#{@prefix}-input"}
-        class="inp"
-        phx-hook="ApiKey"
-        phx-update="ignore"
-        data-placeholder={@placeholder}
-        placeholder={@placeholder}
-        aria-label={@field_label}
-        autocomplete="off"
-        data-1p-ignore="true"
-        data-lpignore="true"
-        data-bwignore="true"
-        spellcheck="false"
-        required
-      />
-      <button
-        type="submit"
-        id={if @backup, do: "#{@prefix}-add", else: "#{@prefix}-save"}
-        name="intent"
-        value={@intent}
-        class="btn"
-        aria-label={if @backup, do: @field_label, else: "Save #{@field_label}"}
-      >
-        {if @backup, do: "Add", else: "Save"}
-      </button>
-    </.form>
-    <p :if={@note} id={"#{@prefix}-note"} class="status err" role="alert">
-      <i></i>{@note}
-    </p>
-    """
-  end
-
-  attr :name, :string, required: true
   attr :label, :string, required: true
-  attr :list, :map, required: true, doc: "Settings.key_list/1 plus :in_use"
+  attr :list, :list, required: true, doc: "from refresh_keys/1"
   attr :statuses, :map, required: true, doc: "check results by key id"
   attr :notes, :map, required: true
-  attr :placeholder, :string, required: true
+  attr :placeholder, :string, required: true, doc: "for the first key"
   attr :noun, :string, default: "key", doc: ~s(what the provider calls a key, as in "token")
   attr :empty_status, :boolean, default: true
   attr :myself, :any, required: true
 
-  # A provider's saved keys, one bar each, tried from the top. With no key
-  # yet, the paste form for the first one instead.
+  # A provider's saved keys, one bar each, tried from the top, and the form
+  # that adds one.
   defp key_list(assigns) do
     bars =
-      for {key, i} <- Enum.with_index(assigns.list.keys) do
+      for {key, i} <- Enum.with_index(assigns.list) do
         {class, text} = key_line(assigns.statuses[key.id])
-
-        Map.merge(key, %{
-          pos: i,
-          ending: String.slice(key.masked, -4, 4),
-          class: class,
-          text: text,
-          in_use: assigns.list.in_use == i
-        })
+        ending = String.slice(key.masked, -4, 4)
+        Map.merge(key, %{pos: i, ending: ending, class: class, text: text})
       end
 
-    assigns = assign(assigns, bars: bars, count: length(bars), max: @max_keys)
+    %{name: name, label: label, noun: noun} = assigns
+
+    assigns =
+      assign(assigns,
+        bars: bars,
+        count: length(bars),
+        max: @max_keys,
+        form: to_form(%{"provider" => name, "api_key" => ""}),
+        field_label: if(noun == "key", do: "#{label} API key", else: "#{label} #{noun}"),
+        placeholder: if(bars == [], do: assigns.placeholder, else: "Add another #{noun}")
+      )
 
     ~H"""
-    <%= if @count == 0 do %>
-      <.key_form
-        name={@name}
-        label={@label}
-        noun={@noun}
-        placeholder={@placeholder}
-        note={@notes[{@name, "key"}]}
-        myself={@myself}
-      />
-      <.status
-        :if={@empty_status}
-        id={"#{@name}-key-status"}
-        line={{"off", "Paste your #{@noun} and choose Save."}}
-      />
-    <% else %>
+    <%= if @count > 0 do %>
       <%!-- The server renders the bars, and statuses arrive while the list is
       open, so it isn't phx-update="ignore". KeyOrder only moves bars into the
       order the server is about to render; their ids follow the keys, so the
@@ -1397,7 +1166,6 @@ defmodule IexcatWeb.SettingsComponent do
         phx-hook="KeyOrder"
         phx-target={@myself}
         data-provider={@name}
-        data-version={@list.version}
         aria-label={"#{@label} #{@noun}s, tried from the top"}
       >
         <li
@@ -1405,6 +1173,7 @@ defmodule IexcatWeb.SettingsComponent do
           :key={bar.id}
           id={"#{@name}-key-#{bar.id}"}
           class="kbar"
+          data-key={bar.id}
           data-pos={bar.pos}
         >
           <button
@@ -1441,20 +1210,55 @@ defmodule IexcatWeb.SettingsComponent do
         Drag to set the order {@noun}s are tried in. Or press the up or down arrow on a {@noun}'s handle.
       </p>
       <p id={"#{@name}-keys-live"} class="sr-only" aria-live="polite" phx-update="ignore"></p>
-      <p :if={@notes[{@name, "order"}]} id={"#{@name}-keys-note"} class="status off" role="status">
-        <i></i>{@notes[{@name, "order"}]}
-      </p>
-      <.key_form
-        :if={@count < @max}
-        name={@name}
-        label={@label}
-        noun={@noun}
-        placeholder={"Add another #{@noun}"}
-        note={@notes[{@name, "backup"}]}
-        myself={@myself}
-        backup
-      />
     <% end %>
+    <.form
+      :if={@count < @max}
+      for={@form}
+      id={"#{@name}-key-form"}
+      class={["key-form", @count > 0 && "bk-add"]}
+      method="post"
+      autocomplete="off"
+      phx-auto-recover="ignore"
+      phx-submit="save_key"
+      phx-target={@myself}
+    >
+      <.input type="hidden" id={"#{@name}-key-provider"} field={@form[:provider]} />
+      <.input
+        type="password"
+        field={@form[:api_key]}
+        id={"#{@name}-key-input"}
+        class="inp"
+        phx-hook="ApiKey"
+        phx-update="ignore"
+        data-placeholder={@placeholder}
+        placeholder={@placeholder}
+        aria-label={@field_label}
+        autocomplete="off"
+        data-1p-ignore="true"
+        data-lpignore="true"
+        data-bwignore="true"
+        spellcheck="false"
+        required
+      />
+      <button
+        type="submit"
+        id={"#{@name}-key-save"}
+        name="intent"
+        value="save_key"
+        class="btn"
+        aria-label={"#{if @count > 0, do: "Add", else: "Save"} #{@field_label}"}
+      >
+        {if @count > 0, do: "Add", else: "Save"}
+      </button>
+    </.form>
+    <p :if={@notes[@name]} id={"#{@name}-key-note"} class="status err" role="alert">
+      <i></i>{@notes[@name]}
+    </p>
+    <.status
+      :if={@count == 0 and @empty_status}
+      id={"#{@name}-key-status"}
+      line={{"off", "Paste your #{@noun} and choose Save."}}
+    />
     """
   end
 
@@ -1729,8 +1533,8 @@ defmodule IexcatWeb.SettingsComponent do
           </form>
           <div class="two">
             <div class="f">
-              <label :if={@keys["brain"].keys == []} for="brain-key-input">API key</label>
-              <div :if={@keys["brain"].keys != []} class="lb">API keys</div>
+              <label :if={@keys["brain"] == []} for="brain-key-input">API key</label>
+              <div :if={@keys["brain"] != []} class="lb">API keys</div>
               <.key_list
                 name="brain"
                 label="Brain"
@@ -1898,7 +1702,7 @@ defmodule IexcatWeb.SettingsComponent do
                             </button>
                           </div>
                       <% end %>
-                    <% @keys["elevenlabs"].keys == [] -> %>
+                    <% @keys["elevenlabs"] == [] -> %>
                       <div class="v empty">
                         <span></span><small>Add an ElevenLabs key above to see your voices.</small>
                       </div>
@@ -2078,7 +1882,7 @@ defmodule IexcatWeb.SettingsComponent do
                 <% end %>
               </div>
               <p class="d" id="speech-fallback">
-                <%= if @keys["elevenlabs"].keys != [] do %>
+                <%= if @keys["elevenlabs"] != [] do %>
                   If all Groq keys are blocked by pending terms, replies use your ElevenLabs voice and credits. If neither can speak, replies appear as text.
                 <% else %>
                   If Groq requires terms acceptance, replies appear as text. Add an ElevenLabs key to use its voice and credits as a fallback.
@@ -2186,9 +1990,8 @@ defmodule IexcatWeb.SettingsComponent do
                   </button>
                 </div>
               <% else %>
-                <%!-- The fields carry a token, so their names say so, without
-                brackets (the log filter), they render no value and only Save
-                sends them. --%>
+                <%!-- The paste carries a token, so the field's name says so (the
+                log filter), it renders no value and only Save sends it. --%>
                 <.form
                   for={%{}}
                   id="tavily-paste-form"
@@ -2226,85 +2029,18 @@ defmodule IexcatWeb.SettingsComponent do
                   </div>
                 </.form>
                 <p
-                  :if={@key_notes[{"tavily", "paste"}]}
+                  :if={@key_notes["tavily_paste"]}
                   id="tavily-paste-note"
                   class="status err"
                   role="alert"
                 >
-                  <i></i>{@key_notes[{"tavily", "paste"}]}
+                  <i></i>{@key_notes["tavily_paste"]}
                 </p>
-                <details id="tavily-manual" phx-mounted={JS.ignore_attributes("open")}>
-                  <summary>Enter the URL and token instead</summary>
-                  <.form
-                    for={%{}}
-                    id="tavily-manual-form"
-                    class="tv-manual"
-                    method="post"
-                    autocomplete="off"
-                    phx-auto-recover="ignore"
-                    phx-submit="save_tavily_manual"
-                    phx-target={@myself}
-                  >
-                    <div class="f">
-                      <label for="tavily-url-input">Server URL</label>
-                      <.input
-                        type="text"
-                        name="url_token"
-                        id="tavily-url-input"
-                        value=""
-                        class="inp"
-                        phx-hook="ApiKey"
-                        phx-update="ignore"
-                        placeholder="https://…/mcp"
-                        data-placeholder="https://…/mcp"
-                        inputmode="url"
-                        autocomplete="off"
-                        autocapitalize="off"
-                        spellcheck="false"
-                        data-1p-ignore="true"
-                        data-lpignore="true"
-                        data-bwignore="true"
-                        required
-                      />
-                    </div>
-                    <div class="f">
-                      <label for="tavily-token-input">Token</label>
-                      <div class="key-form">
-                        <.input
-                          type="password"
-                          name="api_key"
-                          id="tavily-token-input"
-                          value=""
-                          class="inp"
-                          phx-hook="ApiKey"
-                          phx-update="ignore"
-                          placeholder="Paste your token"
-                          data-placeholder="Paste your token"
-                          autocomplete="off"
-                          spellcheck="false"
-                          data-1p-ignore="true"
-                          data-lpignore="true"
-                          data-bwignore="true"
-                          required
-                        />
-                        <button type="submit" id="tavily-manual-save" class="btn">Save</button>
-                      </div>
-                    </div>
-                  </.form>
-                  <p
-                    :if={@key_notes[{"tavily", "manual"}]}
-                    id="tavily-manual-note"
-                    class="status err"
-                    role="alert"
-                  >
-                    <i></i>{@key_notes[{"tavily", "manual"}]}
-                  </p>
-                </details>
               <% end %>
               <%!-- The server's tokens. Without a server, the ones "Change
-              server" kept, below the forms, so they can be removed. --%>
+              server" kept, below the paste box, so they can be removed. --%>
               <div
-                :if={@tavily_host || @keys["tavily"].keys != []}
+                :if={@tavily_host || @keys["tavily"] != []}
                 class={[!@tavily_host && "tv-kept"]}
               >
                 <p :if={!@tavily_host} class="hint" id="tavily-kept-hint">

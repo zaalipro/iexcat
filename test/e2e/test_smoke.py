@@ -80,16 +80,12 @@ def open_settings(page, phone):
 def paste_key(page, form, env_name):
     """Pastes the key from the environment and submits it. Never logged.
 
-    A provider's first key form gives way to its key list; the Add form is
-    cleared for the next key.
+    The field is cleared for the next key.
     """
     field = page.locator(f"{form} input[name=api_key]")
     field.fill(os.environ[env_name])
     page.locator(f"{form} button[type=submit]").click()
-    if form.endswith("-key-form"):
-        expect(page.locator(form)).to_have_count(0)
-    else:
-        expect(field).to_be_empty()
+    expect(field).to_be_empty()
 
 
 def key_status(page, provider, position):
@@ -104,9 +100,9 @@ def set_up_groq(page):
     paste_key(page, "#groq-key-form", "GROQ_API_KEY")
     expect(key_status(page, "groq", 0)).to_contain_text("Works.", timeout=20_000)
     expect(draft).to_have_value("unsaved-example")
-    expect(page.locator("#elevenlabs-backup-form")).to_have_count(0)
+    expect(page.locator("#elevenlabs-keys")).to_have_count(0)
     draft.fill("")
-    paste_key(page, "#groq-backup-form", "GROQ_API_KEY_OLD")
+    paste_key(page, "#groq-key-form", "GROQ_API_KEY_OLD")
     expect(key_status(page, "groq", 1)).to_contain_text("Works.", timeout=20_000)
 
     choose(page, "#ears-form", "Groq", "groq")

@@ -88,10 +88,6 @@ defmodule Iexcat.Catalog do
   @spec brave_check(String.t()) :: {:ok, :valid} | {:error, ProviderError.t()}
   def brave_check(key), do: cached(:brave_check, key, fn -> Brave.check_key(key) end)
 
-  @doc "Whether `brave_check/1` would answer `key` from the cache, without a request."
-  @spec brave_cached?(String.t()) :: boolean()
-  def brave_cached?(key), do: match?({:ok, _}, fresh(id(:brave_check, key)))
-
   @doc "Model ids from the Brain endpoint in Settings (the key is optional)."
   @spec brain_models() ::
           {:ok, [String.t()]}
@@ -172,32 +168,20 @@ defmodule Iexcat.Catalog do
   end
 
   defp cached(kind, material, fetch) do
-    id = id(kind, material)
+    id = {kind, :crypto.hash(:sha256, material)}
+    now = System.monotonic_time(:millisecond)
 
-    case fresh(id) do
-      {:ok, result} ->
+    case :ets.lookup(@table, id) do
+      [{^id, result, at}] when now - at < @ttl_ms ->
         result
 
-      :error ->
+      _ ->
         result = fetch.()
 
         if elem(result, 0) == :ok,
           do: :ets.insert(@table, {id, result, System.monotonic_time(:millisecond)})
 
         result
-    end
-  end
-
-  defp id(kind, material), do: {kind, :crypto.hash(:sha256, material)}
-
-  # The result stored under `id`, unless it is 6 hours old.
-  defp fresh(id) do
-    case :ets.lookup(@table, id) do
-      [{^id, result, at}] ->
-        if System.monotonic_time(:millisecond) - at < @ttl_ms, do: {:ok, result}, else: :error
-
-      [] ->
-        :error
     end
   end
 

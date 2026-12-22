@@ -1,5 +1,5 @@
 defmodule Iexcat.Voice.SessionToolsTest do
-  # Not async: Iexcat.Keys and Iexcat.Mcp remember things node-wide.
+  # Not async: Iexcat.Keys remembers things node-wide.
   use Iexcat.DataCase
 
   import Test.SessionHelpers
@@ -69,6 +69,13 @@ defmodule Iexcat.Voice.SessionToolsTest do
     refute system(body) =~ "call web_search"
     refute system(body) =~ "## Right now"
     assert last_message(body) == %{"role" => "user", "content" => @question}
+
+    # A model that refuses tools turns off only what was offered.
+    :ok = FakeBrain.answer(1, @unsupported)
+    notice = "Your Brain model doesn't support tools, so I turned off memory saving."
+    assert_receive {:session_event, {:error, ^notice}}, 5_000
+    assert_receive {:brain_request, 2, _body}, 5_000
+    answer_and_end(pid, 2, "Four.")
   end
 
   # Search is offered, so the request has tools, but not update_notes.
@@ -151,28 +158,6 @@ defmodule Iexcat.Voice.SessionToolsTest do
     assert Enum.map(tool_rows(session), & &1.tool_call_id) == for(n <- 1..4, do: "call_#{n}")
   end
 
-  test "tools_unsupported with only search offered turns search off", %{session: session} do
-    :ok = Settings.put(["memory", "enabled"], false)
-    put_search(FakeMcp.start(:mcp, []), ["th-1"])
-    pid = start_session(session)
-
-    :ok = SessionServer.text(pid, @question, false)
-    assert_receive {:brain_request, 1, body}, 5_000
-    assert tool_names(body) == @search_tools
-    :ok = FakeBrain.answer(1, @unsupported)
-
-    notice = "Your Brain model doesn't support tools, so I turned off web search."
-    assert_receive {:session_event, {:error, ^notice}}, 5_000
-    assert_receive {:brain_request, 2, retry}, 5_000
-    refute Map.has_key?(retry, "tools")
-    assert system(retry) =~ "Web search is off or not set up"
-    refute system(retry) =~ "call web_search"
-    answer_and_end(pid, 2, "Four.")
-
-    assert Settings.get()["search"]["enabled"] == false
-    assert Settings.get()["memory"]["enabled"] == false
-  end
-
   # The retry's history is read again with no tools offered, so an earlier
   # save_memory row goes as plain text instead of a call the request lacks.
   test "tools_unsupported with memory and search offered turns both off", %{session: session} do
@@ -244,21 +229,6 @@ defmodule Iexcat.Voice.SessionToolsTest do
     answer_and_end(pid, 2, "Four.")
   end
 
-  test "tool rows of tools not offered are sent as plain text", %{session: session} do
-    :ok = Settings.put(["memory", "enabled"], false)
-    add_saved_tea(session)
-    pid = start_session(session)
-    :ok = SessionServer.text(pid, @question, false)
-    assert_receive {:brain_request, 1, %{"messages" => messages} = body}, 5_000
-
-    refute Map.has_key?(body, "tools")
-    refute Enum.any?(messages, &Map.has_key?(&1, "tool_calls"))
-    refute Enum.any?(messages, &(&1["role"] == "tool"))
-
-    notice = "[Automatic notice] Earlier tool call save_memory: Saved to memory."
-    assert %{"role" => "user", "content" => notice} in messages
-  end
-
   # An earlier exchange in which save_memory ran.
   defp add_saved_tea(session) do
     for attrs <- [
@@ -276,8 +246,6 @@ defmodule Iexcat.Voice.SessionToolsTest do
   end
 
   defp tool_names(body), do: Enum.map(body["tools"] || [], & &1["function"]["name"])
-
-  defp system(%{"messages" => [%{"role" => "system", "content" => content} | _]}), do: content
 
   defp last_message(body), do: List.last(body["messages"])
 

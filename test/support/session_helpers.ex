@@ -8,10 +8,11 @@ defmodule Test.SessionHelpers do
   Groq's speech and transcription to `Test.FakeSpeech` (`put_speech/1`).
   """
 
-  import ExUnit.Assertions, only: [assert_receive: 2, flunk: 1]
-  import ExUnit.Callbacks, only: [on_exit: 1, start_supervised!: 1]
+  import Ecto.Query, only: [from: 2]
+  import ExUnit.Assertions, only: [assert: 1, assert_receive: 2, flunk: 1]
+  import ExUnit.Callbacks, only: [on_exit: 1, start_supervised!: 1, start_supervised!: 2]
 
-  alias Iexcat.{Keys, Mcp, Settings}
+  alias Iexcat.{Keys, Searches, Sessions, Settings}
   alias Iexcat.Voice.SessionServer
 
   # One second of 16 kHz PCM16 alternating ±10,000: loud enough for the Ears
@@ -41,17 +42,15 @@ defmodule Test.SessionHelpers do
 
   @doc """
   Sets up Tavily for web search: the MCP server at `url`, with the first of
-  `tokens` as the main token and the rest as backups. `Iexcat.Keys` and
-  `Iexcat.Mcp` remember things node-wide, and ports are reused between
-  tests, so what they knew about this provider and URL is forgotten.
+  `tokens` as the main token and the rest as backups. `Iexcat.Keys`
+  remembers things node-wide, so what it knew about Tavily is forgotten.
   """
   @spec put_search(String.t(), [String.t(), ...]) :: :ok
   def put_search(url, [main | backups]) do
     :ok = Settings.put(["search", "tavily_url"], url)
     :ok = Settings.put_secret("tavily", main)
-    for token <- backups, do: :ok = Settings.add_backup_key("tavily", token)
+    for token <- backups, do: :ok = Settings.add_key("tavily", token)
     :ok = Keys.forget("tavily")
-    :ok = Mcp.forget(url)
   end
 
   @doc """
@@ -74,10 +73,9 @@ defmodule Test.SessionHelpers do
   defp restore_groq_base_url(:error), do: Application.delete_env(:iexcat, :groq_base_url)
 
   @doc """
-  Sets web search timings (`Iexcat.Voice.Delivery.timing/0`), such as
-  `gap_ms: 1_000`, over the test config's. `:web_search_timing` is app env,
-  so call it from an `async: false` test; the old timings are put back when
-  the test exits.
+  Sets web search timings (`:web_search_timing`), such as `gap_ms: 1_000`,
+  over the test config's. It is app env, so call it from an `async: false`
+  test; the old timings are put back when the test exits.
   """
   @spec put_timing(keyword()) :: :ok
   def put_timing(timings) do
@@ -148,5 +146,84 @@ defmodule Test.SessionHelpers do
     assert_receive {:DOWN, ^ref, :process, ^task, :normal}, 5_000
     _ = :sys.get_state(pid)
     :ok
+  end
+
+  @doc "A search waiting to be read out. The session queues the ones that exist when it starts."
+  @spec ready(integer(), String.t()) :: Searches.Search.t()
+  def ready(sid, query) do
+    sid
+    |> Searches.start(query)
+    |> Searches.finish({:ok, %{provider: "tavily", digest: "About #{query}."}})
+  end
+
+  @doc """
+  The tools/call of the search for `query`, which the fake MCP server holds,
+  or a map of them by query.
+  """
+  @spec held(String.t() | [String.t()]) :: map()
+  def held(queries) when is_list(queries) do
+    reqs =
+      for _ <- queries, into: %{} do
+        assert_receive {:http_request, :mcp, req}, 5_000
+        %{"method" => "tools/call", "params" => %{"arguments" => args}} = Jason.decode!(req.body)
+        {args["query"], req}
+      end
+
+    assert Enum.sort(Map.keys(reqs)) == Enum.sort(queries)
+    reqs
+  end
+
+  def held(query), do: held([query])[query]
+
+  @doc "Answers a held search, then waits until the session has saved its end."
+  @spec release(pid(), map(), term()) :: :ok
+  def release(pid, req, result) do
+    flush_changes()
+    Test.FakeMcp.release(req, result)
+    assert_receive {:searches_changed, _sid}, 5_000
+    _ = :sys.get_state(pid)
+    :ok
+  end
+
+  @doc "Drops the `searches_changed` broadcasts received so far."
+  @spec flush_changes() :: :ok
+  def flush_changes do
+    receive do
+      {:searches_changed, _sid} -> flush_changes()
+    after
+      0 -> :ok
+    end
+  end
+
+  @doc "The session's searches, oldest first."
+  @spec search_rows(integer()) :: [Searches.Search.t()]
+  def search_rows(sid),
+    do: Iexcat.Repo.all(from(s in Searches.Search, where: s.session_id == ^sid, order_by: s.id))
+
+  @doc "The session's messages with this role, oldest first."
+  @spec rows(integer(), String.t()) :: [Sessions.Message.t()]
+  def rows(sid, role), do: sid |> Sessions.transcript() |> Enum.filter(&(&1.role == role))
+
+  @doc "The system prompt of a Brain request."
+  @spec system(map()) :: String.t()
+  def system(%{"messages" => [%{"role" => "system", "content" => content} | _]}), do: content
+
+  @doc """
+  Another client: it forwards what the session sends it as `{:tab, event}`
+  and sends the session the `{:client, event}` the test gives it.
+  """
+  @spec start_tab(pid()) :: pid()
+  def start_tab(pid) do
+    test = self()
+    start_supervised!({Task, fn -> tab(pid, test) end}, id: :tab)
+  end
+
+  defp tab(pid, test) do
+    receive do
+      {:session_event, event} -> send(test, {:tab, event})
+      {:client, event} -> SessionServer.client(pid, event)
+    end
+
+    tab(pid, test)
   end
 end
