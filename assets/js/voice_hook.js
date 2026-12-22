@@ -39,18 +39,18 @@ export const Voice = {
     this.events = new AbortController()
     const {signal} = this.events
     bindShortcuts(this, signal)
-    // On the document: the list of searches (#searches) is in the right pane, outside #talk.
+    // On the document: Activity, with its list of searches, is in the right pane, outside #talk.
     document.addEventListener("click", e => {
       // A pointer-focused button would eat Space, the push-to-talk key: Play would start
       // continuous recording on keyup, and a search's button would be clicked again.
-      if (e.detail > 0) e.target.closest("#orb, #pause, #mute, #device-toggle, #search-bar, #searches button")?.blur()
+      if (e.detail > 0) e.target.closest("#orb, #pause, #mute, #device-toggle, #search-progress button, #p-transcript button")?.blur()
       if (e.target.closest("#orb")) this.tap()
       else if (e.target.closest("#mute")) this.toggleMute()
       else if (e.target.closest("#pause")) this.toggleVoice()
       // Only the first click of a double click: once it removed its search, the next one may be under the pointer.
       else if (e.detail > 1) return
-      else if (e.target.closest("#searches [data-cancel]")) this.searchAction("cancel_search", e.target.closest("li").dataset.id)
-      else if (e.target.closest("#searches [data-read]")) this.searchAction("read_search", e.target.closest("li").dataset.id)
+      else if (e.target.closest("[data-cancel]")) this.searchAction("cancel_search", e.target.closest("li").dataset.id)
+      else if (e.target.closest("[data-read]")) this.searchAction("read_search", e.target.closest("li").dataset.id)
     }, {signal})
     this.el.addEventListener("submit", e => {
       if (e.target.id !== "chat-form") return
@@ -136,7 +136,7 @@ export const Voice = {
       .receive("timeout", () => finish("No confirmation. Check Activity before resending."))
   },
 
-  // A search in #searches: "read_search" reads it out now, "cancel_search" removes it.
+  // A search on the main screen or in Activity: "read_search" reads it out now, "cancel_search" removes it.
   // Like typing, it joins the channel first, which takes the session over from another tab.
   searchAction(event, id) {
     // Before "start" the server takes voice as off: it would answer in text, which ends voice mode here.

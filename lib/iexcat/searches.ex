@@ -5,7 +5,7 @@ defmodule Iexcat.Searches do
   them, through this module.
 
   Every write to a search broadcasts `{:searches_changed, session_id}` on
-  `"session:<id>"`, so the main screen's list follows it.
+  `"session:<id>"`, so the pages follow it.
   """
 
   import Ecto.Query
@@ -125,6 +125,25 @@ defmodule Iexcat.Searches do
 
   def clean_query(query) when is_number(query), do: query |> to_string() |> clean_query()
   def clean_query(_query), do: ""
+
+  @doc """
+  The web pages in a digest (`Iexcat.Searches.Runner.digest/2`), in order:
+  its numbered `title (url)` lines. A line cut off at the digest's end isn't one,
+  and a page without a title has its site's name.
+  """
+  @spec pages(String.t() | nil) :: [%{title: String.t(), url: String.t(), site: String.t()}]
+  def pages(nil), do: []
+
+  def pages(digest) do
+    for [_, title, url] <- Regex.scan(~r"^\d+\. (.*) \((https?://\S+)\)$"m, digest),
+        %URI{host: "" <> host} <- [URI.parse(url)],
+        site = String.replace_prefix(host, "www.", ""),
+        do: %{title: if(title == "", do: site, else: title), url: url, site: site}
+  end
+
+  @doc "Whether a digest says that nothing was found."
+  @spec empty?(String.t() | nil) :: boolean()
+  def empty?(digest), do: digest == "No results."
 
   defp save(search, changes) do
     search |> Ecto.Changeset.change(changes) |> Repo.update!() |> changed()

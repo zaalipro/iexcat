@@ -362,7 +362,7 @@ defmodule IexcatWeb.AppLiveTest do
     assert Projects.read_memory(project) == "- 12345\n- mine"
   end
 
-  test "transcript tab shows the summary marker after compaction", %{conn: conn} do
+  test "Activity shows the summary after compaction", %{conn: conn} do
     {_project, session} = project_with_session("TikTok recommendation")
 
     for {role, content} <- [
@@ -380,13 +380,12 @@ defmodule IexcatWeb.AppLiveTest do
     {:ok, view, _html} = live(conn, ~p"/s/#{session.id}")
     view |> element("#tab-transcript") |> render_click()
 
-    assert has_element?(
-             view,
-             "#transcript .summary-marker",
-             "Earlier turns were summarized to save space"
-           )
+    line = "Earlier turns were summarized to save space"
+    assert has_element?(view, "#transcript #msg-summary", line)
+    assert has_element?(view, "#transcript .entry", "Got it. I'll keep posting times in mind")
 
-    assert has_element?(view, "#transcript .msg", "Got it. I'll keep posting times in mind")
+    view |> element("#msg-summary") |> render_click()
+    assert has_element?(view, "#reader .reader-text", "The user asked which hooks worked best.")
   end
 
   # A memory or notes row is labelled by its result (Tools.run/3): a refused
@@ -418,11 +417,11 @@ defmodule IexcatWeb.AppLiveTest do
     {:ok, view, _html} = live(conn, ~p"/s/#{session.id}")
     view |> element("#tab-transcript") |> render_click()
 
-    assert has_element?(view, "#transcript #msg-#{saved.id}.note", "Saved to memory")
-    assert has_element?(view, "#transcript #msg-#{refused.id}.note", "Memory not saved")
+    assert has_element?(view, "#transcript #msg-#{saved.id}.is-saved", "Saved to memory")
+    assert has_element?(view, "#transcript #msg-#{refused.id}.is-failed", "Memory not saved")
     refute has_element?(view, "#msg-#{refused.id}", "Saved to memory")
-    assert has_element?(view, "#transcript #msg-#{updated.id}.note", "Notes updated")
-    assert has_element?(view, "#transcript #msg-#{invalid.id}.note", "Notes not updated")
+    assert has_element?(view, "#transcript #msg-#{updated.id}.is-notes", "Notes updated")
+    assert has_element?(view, "#transcript #msg-#{invalid.id}.is-failed", "Notes not updated")
     refute has_element?(view, "#msg-#{invalid.id}", "Notes updated")
   end
 

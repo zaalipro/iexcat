@@ -57,7 +57,7 @@ test("a result is asked for with voice off, and once voice runs", () => {
   }
 })
 
-test("the list of searches works in the right pane, outside the hook's element", t => {
+test("the searches' buttons work in the right pane, outside the hook's element", t => {
   globalThis.window = new EventTarget()
   globalThis.document = new EventTarget()
   const {hook, pushes} = voice({el: {dataset: {}, addEventListener() {}}})
@@ -72,8 +72,8 @@ test("the list of searches works in the right pane, outside the hook's element",
     const button = {blur() { blurred++ }}
     const target = {closest: selector =>
       selector === "li" ? {dataset: {id: "3"}} :
-        selector.includes("#searches button") ? button :
-          selector === `#searches [data-${action}]` ? button : null}
+        selector.includes("#p-transcript button") ? button :
+          selector === `[data-${action}]` ? button : null}
     const event = Object.assign(new Event("click"), {detail})
     Object.defineProperty(event, "target", {value: target})
     document.dispatchEvent(event)

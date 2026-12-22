@@ -33,7 +33,7 @@ export function bindShortcuts(voice, signal) {
   }
   window.addEventListener("keydown", event => {
     if (!voice.currentSession || voice.el.dataset.settingsOpen === "true" || document.hidden ||
-        // The search bar sets side-open on a laptop too, where nothing covers the conversation.
+        // A sheet left open stays marked when the window grows to a laptop's width, where nothing covers the conversation.
         (voice.el.closest(".proj-open, .side-open") && !matchMedia("(min-width: 1024px)").matches) ||
         voice.el.querySelector("#device-panel:not([hidden])")) return
     const action = voiceAction(event, voice.settings?.shortcuts ?? defaults)

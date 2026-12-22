@@ -8,13 +8,13 @@ defmodule IexcatWeb.AppLive do
   It follows `"project:<id>"` to refresh notes and memory when the files
   change, and `"session:<id>"` for the orb state, captions and toasts sent by
   the live session process. The session's web searches that are running or
-  waiting are a bar under the caption (`#search-bar`) and a list in Activity
-  (`#searches`), read again from the database on every
+  waiting are a progress under the caption (`#search-progress`) and a list in
+  Activity (`#searches`), read again from the database on every
   `{:searches_changed, id}` there; `{:telling, search_id}` says which one is
   being read out. The voice client (`phx-hook="Voice"`) is attached in the
   browser with `data-token` (a `"voice"` `Phoenix.Token`), `data-session-id`
-  and `data-settings` on `#talk`; it also sends the list's Tell me now and ×
-  to the session.
+  and `data-settings` on `#talk`; it also sends their Tell me now and × to
+  the session.
 
   `"workspace"` keeps the rail in step with other tabs: projects and sessions
   created, renamed, pinned or deleted anywhere reload it, and when the open
@@ -32,7 +32,9 @@ defmodule IexcatWeb.AppLive do
 
   alias Iexcat.{Auth, Catalog, Projects, Searches, Sessions, Settings}
   alias Iexcat.Providers.Groq
+  alias IexcatWeb.Activity
 
+  @filters Map.new(Activity.filters(), fn {key, _label} -> {to_string(key), key} end)
   @tabs %{"notes" => :notes, "memory" => :memory, "transcript" => :transcript}
   @orb_states [:idle, :listening, :thinking, :speaking, :chatting]
   @toast_ms 2_600
@@ -56,6 +58,9 @@ defmodule IexcatWeb.AppLive do
       Phoenix.PubSub.subscribe(Iexcat.PubSub, "workspace")
     end
 
+    params = get_connect_params(socket) || %{}
+    utc_offset = utc_offset(params)
+
     {:ok,
      socket
      |> assign(
@@ -69,7 +74,13 @@ defmodule IexcatWeb.AppLive do
        transcript: [],
        searches: [],
        telling: nil,
-       pane_tab: :notes,
+       # After a lost connection, the tab that was open.
+       pane_tab: Map.get(@tabs, params["tab"], :notes),
+       # Activity: its filter, and the id of the line in its reader (nil for the newest).
+       filter: :all,
+       reading: nil,
+       utc_offset: utc_offset,
+       today: Activity.today(utc_offset),
        orb_state: :idle,
        caption: nil,
        chat_open: false,
@@ -278,14 +289,16 @@ defmodule IexcatWeb.AppLive do
   end
 
   def handle_event("tab", %{"tab" => tab}, socket) when is_map_key(@tabs, tab) do
-    {:noreply, assign(socket, pane_tab: Map.fetch!(@tabs, tab))}
+    today = Activity.today(socket.assigns.utc_offset)
+    {:noreply, assign(socket, pane_tab: Map.fetch!(@tabs, tab), today: today)}
   end
 
-  # The search bar: Activity, in the right pane, opened when it is closed.
-  def handle_event("show_activity", _params, socket) do
-    unless socket.assigns.settings["panels"]["side"], do: :ok = Settings.toggle_panel("side")
-    {:noreply, assign(socket, pane_tab: :transcript)}
-  end
+  def handle_event("filter", %{"show" => show}, socket) when is_map_key(@filters, show),
+    do: {:noreply, assign(socket, filter: Map.fetch!(@filters, show), reading: nil)}
+
+  # A line of Activity, to read in full. The newest one has no id.
+  def handle_event("read", %{"id" => id}, socket),
+    do: {:noreply, assign(socket, reading: if(id != "", do: id))}
 
   def handle_event("toggle_panel", %{"panel" => panel}, socket) when panel in ~w(rail side) do
     :ok = Settings.toggle_panel(panel)
@@ -687,6 +700,8 @@ defmodule IexcatWeb.AppLive do
             orb_state: :idle,
             caption: nil,
             telling: nil,
+            filter: :all,
+            reading: nil,
             toast: nil,
             chat_open: false,
             renaming: nil
@@ -715,8 +730,19 @@ defmodule IexcatWeb.AppLive do
   end
 
   # The session's searches that are running or waiting to be read out.
-  defp searches(session_id),
-    do: session_id |> Searches.visible() |> Enum.map(&Map.take(&1, [:id, :query, :status]))
+  defp searches(session_id) do
+    for search <- Searches.visible(session_id) do
+      search
+      |> Map.take([:id, :query, :status, :error, :inserted_at, :finished_at])
+      |> Map.merge(%{pages: Searches.pages(search.digest), empty: Searches.empty?(search.digest)})
+    end
+  end
+
+  # The browser's distance from UTC in minutes (assets/js/app.js), for the
+  # times in Activity. It is today's: a time from the other side of a change to
+  # or from summer time is an hour off.
+  defp utc_offset(%{"utc_offset" => minutes}) when minutes in -1440..1440, do: minutes
+  defp utc_offset(_params), do: 0
 
   # The session title (set from the first thing said), its place in the rail
   # and the transcript change as turns are saved. A session deleted in
@@ -731,6 +757,7 @@ defmodule IexcatWeb.AppLive do
           session: session,
           sessions: Sessions.list_sessions(session.project_id),
           transcript: Sessions.transcript(id),
+          today: Activity.today(socket.assigns.utc_offset),
           page_title: session.title
         )
     end

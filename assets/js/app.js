@@ -32,6 +32,8 @@ import {LiveFile} from "./live_file"
 import {KeyOrder} from "./key_order"
 import {SidebarMenu} from "./sidebar_menu"
 import {VoicePreview} from "./voice_preview"
+import {Strands} from "./strands"
+import {Activity} from "./activity"
 
 // Unsubmitted keys belong to their own field, not the LiveView render tree.
 const ApiKey = {
@@ -46,8 +48,14 @@ const ApiKey = {
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
 const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
-  params: {_csrf_token: csrfToken},
-  hooks: {...colocatedHooks, Orb, Voice, AudioDevices, VoiceShortcuts, ApiKey, LiveFile, KeyOrder, SidebarMenu, VoicePreview},
+  // The offset turns the times in Activity into this browser's. After a lost
+  // connection, `tab` keeps the side pane as it was.
+  params: () => ({
+    _csrf_token: csrfToken,
+    utc_offset: -new Date().getTimezoneOffset(),
+    tab: document.getElementById("side")?.dataset.tab,
+  }),
+  hooks: {...colocatedHooks, Orb, Voice, AudioDevices, VoiceShortcuts, ApiKey, LiveFile, KeyOrder, SidebarMenu, VoicePreview, Strands, Activity},
 })
 
 // Show progress bar on live navigation and form submits

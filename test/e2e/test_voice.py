@@ -34,7 +34,7 @@ def test_spoken_turn(page, server, engine):
     if SPEAK:
         wait_for_states(page, ["Listening", "Thinking", "Speaking"], 20_000)
         wait_for_states(page, ["Listening", "Thinking", "Speaking", "Listening"], 60_000)
-        reply = open_transcript(page).locator(".msg:not(.you)").last
+        reply = open_transcript(page).locator(".entry.is-answer").last
         expect(reply).to_contain_text(re.compile(r"\bfour\b|\b4\b", re.I))
     else:
         wait_for_states(page, ["Listening", "Thinking", "Listening"], 30_000)
@@ -42,7 +42,7 @@ def test_spoken_turn(page, server, engine):
             re.compile(r"\bfour\b|\b4\b", re.I)
         )
         expect(page.locator("#voice-note")).not_to_contain_text("accept this model's terms")
-        said = open_transcript(page).locator(".msg.you")
+        said = open_transcript(page).locator(".entry.is-you")
         expect(said).to_contain_text(re.compile(r"\b(two|2) plus (two|2)\b", re.I))
 
     sent = page.evaluate("window.__sent")

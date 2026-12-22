@@ -127,7 +127,7 @@
               <% true -> %>
             <% end %>
           </div>
-          <.search_bar
+          <IexcatWeb.Activity.search_progress
             :if={@searches != []}
             searches={@searches}
             telling={@telling}
@@ -355,6 +355,10 @@
       transcript={@transcript}
       searches={@searches}
       telling={@telling}
+      filter={@filter}
+      reading={@reading}
+      utc_offset={@utc_offset}
+      today={@today}
       session={@session}
       files_rev={@files_rev}
     />

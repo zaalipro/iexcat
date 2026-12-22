@@ -157,9 +157,9 @@ def spoken_turn(page, phone):
         page.click("#close-side")
     transcript = open_pane(page, phone, "transcript")
     said = re.compile(r"favou?rite colou?r is green", re.I)
-    expect(transcript.locator(".msg.you")).to_contain_text(said)
-    expect(transcript.locator(".msg.note")).to_contain_text("Saved to memory")
-    answer = transcript.locator(".msg:not(.you):not(.note)").last
+    expect(transcript.locator(".entry.is-you")).to_contain_text(said)
+    expect(transcript.locator(".entry.is-saved")).to_be_visible()
+    answer = transcript.locator(".entry.is-answer").last
     expect(answer).to_be_visible()
     if SPEAK:
         expect(answer).to_contain_text("green")

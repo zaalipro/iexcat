@@ -16,7 +16,7 @@ export const STATES = {
   speaking:  {spread: 1.00, gain: .66, breath: .02, hot: 0, wave: 1, listen: 0},
 }
 
-// createOrb(canvas, {cols}) :: {setState(name), setLevel(0..1), destroy()}
+// createOrb(canvas, {cols}) :: {setState(name), setLevel(0..1), level, destroy()}
 export function createOrb(canvas, {cols}) {
   const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches
   const ctx = canvas.getContext("2d")
@@ -25,6 +25,7 @@ export function createOrb(canvas, {cols}) {
   let raw = 0
   let level = 0
   let W = 0, H = 0
+  let t = 0
   let frame = null
 
   function resize() {
@@ -35,7 +36,8 @@ export function createOrb(canvas, {cols}) {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
   }
   resize()
-  const observer = new ResizeObserver(resize)
+  // A new size clears the canvas after this frame was drawn, so draw it again.
+  const observer = new ResizeObserver(() => { resize(); draw(t, cur, level) })
   observer.observe(canvas)
 
   function draw(t, p, lv) {
@@ -70,7 +72,7 @@ export function createOrb(canvas, {cols}) {
   }
 
   function loop(now) {
-    const t = now / 1000 * (reduce ? .45 : 1)
+    t = now / 1000 * (reduce ? .45 : 1)
     const k = .055
     const tgt = STATES[state]
     for (const key in cur) cur[key] += (tgt[key] - cur[key]) * k
@@ -83,6 +85,7 @@ export function createOrb(canvas, {cols}) {
   return {
     setState(name) { if (STATES[name]) state = name },
     setLevel(value) { raw = Math.min(1, Math.max(0, Number(value) || 0)) },
+    get level() { return level },
     destroy() { cancelAnimationFrame(frame); observer.disconnect() },
   }
 }

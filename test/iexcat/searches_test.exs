@@ -4,6 +4,7 @@ defmodule Iexcat.SearchesTest do
   import Test.SessionHelpers, only: [flush_changes: 0, ready: 2]
 
   alias Iexcat.{Projects, Searches, Sessions}
+  alias Iexcat.Searches.Runner
 
   @lost "It was cut off by a restart; ask again."
 
@@ -107,6 +108,29 @@ defmodule Iexcat.SearchesTest do
     assert %{status: "ready", error: nil} = Searches.get(sid, done.id)
     # It runs at boot, before anyone could listen.
     refute_received {:searches_changed, _}
+  end
+
+  test "pages are the digest's numbered lines" do
+    digest =
+      Runner.digest("About 2. This (https://not.example)", [
+        %{title: "Cars (2026)", url: "https://www.cars.example/top?a=(1)", snippet: "The RAV4."},
+        %{title: "", url: "http://b.example", snippet: nil},
+        %{title: "Not a page", url: "javascript:alert(1)", snippet: "3. x"}
+      ])
+
+    assert Searches.pages(digest) == [
+             %{
+               title: "Cars (2026)",
+               url: "https://www.cars.example/top?a=(1)",
+               site: "cars.example"
+             },
+             %{title: "b.example", url: "http://b.example", site: "b.example"}
+           ]
+
+    # The last line was cut off at the digest's end.
+    assert Searches.pages("1. Cars (https://cars.exa") == []
+    assert Searches.pages("No results.") == []
+    assert Searches.pages(nil) == []
   end
 
   test "clean_query" do

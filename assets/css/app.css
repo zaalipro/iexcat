@@ -46,7 +46,7 @@
 
 :root {
   --ink: #0F0E0D; --surface: #171615; --raise: #201E1C; --line: #2C2A27; --line-hi: #3E3B37;
-  --text: #EDE9E4; --muted: #8E8983; --faint: #5E5A55; --ember: #EC4E14; --ok: #7FB77E;
+  --text: #EDE9E4; --muted: #8E8983; --faint: #5E5A55; --ember: #EC4E14; --amber: #FF9248; --cream: #F6EBDD; --ok: #7FB77E;
   --font: "Onest", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --ease: cubic-bezier(.2, .8, .2, 1);
 }
@@ -171,7 +171,7 @@ button { cursor: pointer }
 .icon-btn[aria-expanded] span { transition: transform .25s var(--ease) }
 .icon-btn[aria-expanded=false] span { transform: rotate(180deg) }
 .c-mid { flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center }
-.c-mid canvas { width: min(400px, 72%); aspect-ratio: 1; display: block; cursor: pointer; border-radius: 50% }
+.c-mid #orb { width: min(400px, 72%); aspect-ratio: 1; display: block; cursor: pointer; border-radius: 50% }
 .state { color: var(--muted); height: 24px; transition: opacity .22s }
 .caption { color: var(--faint); font-size: 14px; max-width: 44ch; text-align: center; min-height: 46px; margin-top: 8px }
 .caption.you { color: var(--muted) }
@@ -234,32 +234,60 @@ button { cursor: pointer }
 #chat-send:hover { transform: translateY(-1px) }
 .chat-form:has(:placeholder-shown) #chat-send, #chat-send:disabled { background: var(--line); color: var(--muted) }
 .center:has(.chat-form) .c-bot { padding-bottom: 18px }
-.center:has(.chat-form) .c-mid canvas { max-height: max(70px, calc(100% - 146px)); height: auto; object-fit: contain; width: min(380px, 72%, 42dvh) }
-.center:has(.chat-form) .chat-open canvas { width: min(110px, 16dvh); flex: none }
+.center:has(.chat-form) .c-mid #orb { max-height: max(70px, calc(100% - 154px)); height: auto; object-fit: contain; width: min(380px, 72%, 42dvh) }
+.center:has(.chat-form) .chat-open #orb { width: min(110px, 16dvh); flex: none }
 .chat-open .state { font-size: 13px; flex: none }
 #chat-thread { width: min(560px, calc(100% - 24px)); margin: 14px 0; overflow: auto; display: flex; flex-direction: column-reverse; flex: 1; scrollbar-width: thin }
 .chat-message { margin: 12px 4px; overflow-wrap: anywhere; line-height: 1.6 }
 .chat-message .chat-text { white-space: pre-wrap }
 .chat-message.you { background: var(--raise); padding: 8px 14px; margin-left: auto; width: fit-content; max-width: 90%; border-radius: 18px 18px 4px 18px }
 
-/* The search bar under the caption: a segment per search and one line. A
-   running segment fills by time, slowing down towards 90 %, since a search
-   reports no progress; the rest fills when its result is there. */
-.search-bar { flex: none; display: flex; flex-direction: column; align-items: center; gap: 6px; width: min(440px, 100%); margin-top: 2px; padding: 8px 0; border: 0; border-radius: 10px; background: none; color: var(--muted); font-size: 13px; line-height: 18px; transition: color .15s }
+/* The searches under the caption (assets/js/strands.js draws them). Closed, it
+   is one woven bar with a line of text. Open, every search has its own row and
+   strand, and the orb makes room. */
+.progress { position: relative; flex: none; width: min(440px, 100%); margin-top: 2px; transition: opacity .25s, transform .25s var(--ease) }
+.progress.is-gone { opacity: 0; transform: translateY(8px) }
+@starting-style { .progress { opacity: 0; transform: translateY(8px) } }
+.progress canvas { position: absolute; left: -24px; top: -24px; pointer-events: none }
+.search-bar { display: block; width: 100%; padding: 0 8px; border: 0; border-radius: 12px; background: none; color: var(--muted); font-size: 13px; transition: color .15s }
 .search-bar:hover { color: var(--text) }
-.segs { display: flex; gap: 4px; width: min(280px, 100%) }
-.search-seg { flex: 1 1 0; min-width: 0; height: 3px; border-radius: 2px; overflow: hidden; background: var(--line); transition: flex-grow .25s var(--ease), margin .25s var(--ease) }
-.search-seg.is-gone { flex-grow: 0; margin-right: -4px }
-.search-seg::before { content: ""; display: block; height: 100%; border-radius: inherit; background: var(--muted); transform-origin: left; transition: transform .35s var(--ease), background-color .35s }
-.search-seg.is-running::before { transform: scaleX(.9); transition: transform 5s cubic-bezier(.1, .6, .3, 1) }
-@starting-style { .search-seg.is-running::before { transform: scaleX(0) } }
-.search-seg.is-ready::before { background: var(--text) }
-.search-seg.is-failed::before, .search-seg.is-lost::before { background: var(--faint) }
-.search-seg.is-telling::before { background: var(--ember); animation: seg-pulse 1.4s ease-in-out infinite }
-@keyframes seg-pulse { 50% { opacity: .45 } }
-.search-line { display: flex; justify-content: center; gap: 4px; max-width: 100%; white-space: nowrap }
-.search-line span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis }
-.search-line span + span { flex: none }
+.search-bar .track { display: block; width: min(360px, 100%); height: 32px; margin: 0 auto; transition: height .45s var(--ease) }
+.search-line { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 26px }
+.search-line [id] { display: flex; gap: 4px; min-width: 0; white-space: nowrap }
+.search-line [id] span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis }
+.search-line [id] span + span { flex: none }
+.search-line .size-4 { flex: none; transition: transform .35s var(--ease) }
+.fold { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .45s var(--ease) }
+#search-list { min-height: 0; max-height: max(84px, min(340px, calc(100dvh - 420px))); overflow: hidden; scrollbar-width: thin; visibility: hidden; opacity: 0; transition: opacity .3s, visibility .45s }
+#search-list li { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; padding: 8px 8px 24px; font-size: 14px }
+#search-list .search-query { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; line-height: 20px; overflow-wrap: anywhere }
+.search-detail { grid-column: 1 / -1; color: var(--muted); font-size: 13px; line-height: 19px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.search-detail[data-seconds]::after { content: ", " attr(data-seconds) " s" }
+[data-status=telling] .search-detail { color: var(--amber) }
+#search-list .strand { position: absolute; left: 10px; right: 10px; bottom: 10px; height: 2px }
+.progress.open .track { height: 0 }
+.progress.open .search-line .size-4 { transform: rotate(180deg) }
+.progress.open .fold { grid-template-rows: 1fr }
+.progress.open #search-list { visibility: visible; opacity: 1; overflow-y: auto }
+#orb { transition: width .45s var(--ease) }
+.center .c-mid:has(.progress.open) #orb { width: min(132px, 20dvh); flex: none }
+.c-mid:has(.progress.open) .caption { min-height: 0; height: 0; margin: 0; overflow: hidden }
+.center .chat-open:has(.progress.open) #orb { width: 56px }
+.chat-open #search-list { max-height: max(84px, min(240px, calc(100dvh - 500px))) }
+
+/* Tell me now and Remove, there and in Activity */
+.search-actions { display: flex; align-items: center; gap: 2px; margin-top: -3px }
+.search-read, .search-x { display: grid; place-items: center; flex: none; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 50%; transition: color .15s, background-color .15s, transform .15s var(--ease) }
+.search-read { background: var(--cream); color: var(--ink) }
+.search-read:hover { transform: scale(1.08) }
+.search-read .size-3 { margin-left: 1px }
+.search-x { background: none; color: var(--muted) }
+.search-x:hover { color: var(--text); background: var(--line) }
+.search-read:focus-visible, .search-x:focus-visible { outline-offset: 0 }
+@media (pointer: coarse) {
+  .search-actions { gap: 6px; margin-top: -6px }
+  .search-read, .search-x { width: 36px; height: 36px }
+}
 
 /* empty state and the new-project form */
 .empty { display: flex; flex-direction: column; align-items: center; text-align: center; width: min(360px, 100%); margin-top: 4px }
@@ -284,33 +312,60 @@ button { cursor: pointer }
 .path { font-size: 12px; color: var(--faint); margin-bottom: 10px }
 .pane textarea { flex: 1; width: 100%; min-height: 440px; background: transparent; border: 0; resize: none; color: #CFCAC4; line-height: 1.6; font-size: 14px }
 .pane textarea:focus { outline: none }
-/* Activity: the searches stay on top; the conversation scrolls below them and,
-   being reversed, opens at the newest message. */
+/* Activity: filters and searches on top, a line for each thing said or done,
+   and a reader that stays in place below. The lines are in a reversed column,
+   so the list opens at the newest one. */
 #p-transcript { padding: 0; overflow: hidden }
+.act-filters { flex: none; display: flex; gap: 2px; margin: 12px 14px 8px; padding: 2px; border: 1px solid var(--line); border-radius: 10px; font-size: 13px }
+.act-filters button { flex: 1; padding: 5px 0; border: 0; border-radius: 7px; background: none; color: var(--muted); transition: color .15s, background-color .15s }
+.act-filters button:hover { color: var(--text) }
+.act-filters button[aria-pressed=true] { background: var(--line); color: var(--text) }
+.act-empty { flex: 1; padding: 16px 20px; color: var(--muted) }
+.one-line { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+/* A few lines of the conversation stay in view however many searches wait. */
+.searches { flex: 0 1 auto; min-height: 44px; max-height: 34%; overflow: auto; scrollbar-width: thin; padding: 0 10px 8px }
 .searches:not(:has(li)) { display: none }
-.searches { flex: none; max-height: 40%; overflow: auto; padding: 8px 14px 8px 20px; border-bottom: 1px solid var(--line); font-size: 13px }
-.search { display: flex; align-items: center; gap: 10px; min-height: 32px }
-.search-query { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
-.search-state { flex: none; color: var(--muted) }
-.search.is-telling .search-state { color: var(--ember) }
-.search-read { flex: none; padding: 4px 0; border: 0; background: none; text-decoration: underline; text-decoration-color: var(--line-hi); text-underline-offset: 3px; transition: text-decoration-color .15s }
-.search-read:hover { text-decoration-color: currentColor }
-.search-x { display: grid; place-items: center; flex: none; width: 26px; height: 26px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--muted); transition: color .15s, background-color .15s }
-.search-x:hover { color: var(--text); background: var(--line) }
-.search-read:focus-visible, .search-x:focus-visible { outline-offset: 0 }
-@media (pointer: coarse) {
-  .search { min-height: 40px }
-  .search-read { padding: 10px 0 }
-  .search-x { width: 36px; height: 36px }
-}
-.log { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column-reverse; padding: 2px 20px 24px }
-#transcript { margin-bottom: auto }
-.msg { margin-top: 14px; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere }
-.msg small { display: block; color: var(--faint); font-size: 12px }
-.msg.you { color: var(--muted) }
-.msg.note { display: flex; gap: 8px; color: var(--muted); font-size: 13px }
-.msg.note > span { flex: none; margin-top: 2px }
-.msg.quiet, .summary-marker { color: var(--faint) }
+.searches:first-child { padding-top: 10px }
+.searches li { display: flex; align-items: center; gap: 4px; padding-right: 4px; border-radius: 9px; transition: background-color .15s }
+.searches li:hover, .entry:hover { background: #1C1A19 }
+.searches li.on, .entry[aria-selected=true] { background: var(--line) }
+.searches .see { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 0 0 10px; border: 0; border-radius: 9px; background: none; text-align: left; font-size: 14px }
+.searches .search-actions { margin: 0 }
+.entries { flex: 1; min-height: 112px; overflow: auto; scrollbar-width: thin; display: flex; flex-direction: column-reverse; padding: 0 10px 8px; border-top: 1px solid var(--line) }
+.entries > div { margin-bottom: auto }
+/* The keyboard moves the chosen line, so the ring is on that line. */
+.entries:focus-visible { outline-offset: -2px }
+.entries:focus-visible:has([aria-selected=true]) { outline: 0 }
+.entries:focus-visible [aria-selected=true] { outline: 2px solid var(--ember); outline-offset: -2px }
+.searches .see:focus-visible { outline-offset: -2px }
+.day { padding: 12px 10px 2px; color: var(--muted); font-size: 13px }
+.entry { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 10px; border-radius: 9px; font-size: 14px; color: var(--muted); cursor: pointer; transition: background-color .15s }
+.entry.is-you, .entry[aria-selected=true] { color: var(--text) }
+.mark { flex: none; display: grid; place-items: center; width: 20px; height: 20px; color: var(--muted) }
+.mark svg { width: 18px; height: 18px }
+.mark-you { color: var(--text) }
+.mark-answer { color: var(--ember) }
+.mark-ready { color: var(--cream) }
+.mark-ring svg { transform: rotate(-90deg) }
+.mark-ring circle { stroke: var(--line-hi) }
+.mark-ring .arc { stroke: var(--amber); stroke-linecap: round; stroke-dasharray: 44; stroke-dashoffset: 5; animation: ring 9s cubic-bezier(.1, .6, .3, 1) }
+@keyframes ring { from { stroke-dashoffset: 44 } }
+.reader { flex: none; height: min(268px, 42%); display: flex; flex-direction: column; background: var(--raise); border-top: 1px solid var(--line-hi) }
+.reader header { flex: none; display: flex; align-items: center; gap: 10px; min-height: 46px; padding: 8px 10px 4px 20px }
+.reader-title { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 13px }
+.reader header button { display: grid; place-items: center; width: 30px; height: 30px; border: 0; border-radius: 50%; background: none; color: var(--muted); transition: color .15s, background-color .15s }
+.reader header button:hover { color: var(--text); background: var(--line) }
+.reader header button[aria-disabled=true] { opacity: .35; pointer-events: none }
+.reader-body { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin; padding: 2px 20px 18px }
+.reader-text { font-size: 15px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere }
+.reader-note { margin-top: 10px; color: var(--muted); font-size: 13px; overflow-wrap: anywhere }
+.reader-pages { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; margin-top: 10px; font-size: 13px; color: var(--muted) }
+.reader-pages a { display: flex; gap: 12px; padding: 4px 0 }
+.reader-pages .one-line { color: var(--text) }
+.reader-pages a:hover .one-line { text-decoration: underline; text-underline-offset: 3px }
+.reader-copy { margin-top: 10px; padding: 3px 0; border: 0; background: none; color: var(--muted); font-size: 13px }
+.reader-copy:hover { color: var(--text) }
+@media (pointer: coarse) { .entry { height: 40px } .searches .see { height: 42px } .reader header button { width: 38px; height: 38px } }
 
 /* ---------- settings (the "Settings" mockup; a full-height panel here) ---------- */
 .settings-panel { position: fixed; top: 0; right: 0; bottom: 0; width: min(680px, calc(100% - 264px)); background: var(--surface); border-left: 1px solid var(--line); overflow: auto; z-index: 20; padding: 0 28px 28px; box-shadow: 0 0 60px rgba(0, 0, 0, .5) }
@@ -480,7 +535,7 @@ button { cursor: pointer }
 .flash-close { background: none; border: 0; color: var(--muted); padding: 2px }
 
 /* phone-only pieces are hidden on the workspace */
-.p-top, .scrim, .proj-sheet, .pill, .sheet-top, .tr-title, .narrow-only { display: none }
+.p-top, .scrim, .proj-sheet, .pill, .sheet-top, .narrow-only { display: none }
 
 /* ---------- phone: talk first ---------- */
 @media (max-width: 1023.98px) {
@@ -500,7 +555,7 @@ button { cursor: pointer }
   .p-top .icon-btn svg { width: 18px; height: 18px }
 
   .c-mid { padding: 0 22px }
-  .c-mid canvas { width: 84%; max-width: min(440px, 52dvh) }
+  .c-mid #orb { width: 84%; max-width: min(440px, 52dvh) }
   .state { font-size: 15px; margin-top: 2px }
   .caption { max-width: 30ch; min-height: 64px; margin-top: 10px; line-height: 1.5; transition: opacity .3s }
   .c-bot { gap: 22px; padding: 0 0 calc(36px + env(safe-area-inset-bottom)) }
@@ -536,12 +591,13 @@ button { cursor: pointer }
   .sheet-top span { width: 44px }
   .sheet-top .back { display: flex; align-items: center; gap: 4px; background: none; border: 0; padding: 6px 0; color: var(--muted); font-size: 15px; cursor: pointer }
   .sheet-top .back svg { width: 16px; height: 16px }
-  .tr-title { display: block; font-size: 17px; font-weight: 600; letter-spacing: -.01em; margin-bottom: 2px }
   .side .tabs { padding: 4px 16px 0 }
   .side .t-transcript, .side[data-tab="transcript"] .tabs { display: none }
   .side .pane { padding: 16px 24px 120px }
-  .searches { padding: 8px 18px 8px 24px }
-  .log { padding: 16px 24px 120px }
+  .side #p-transcript { padding: 0 }
+  .reader { height: 46% }
+  /* room for the pill */
+  .app.live .reader-body { padding-bottom: 96px }
   .side .pane textarea { min-height: 0 }
   /* iOS Safari zooms into any field under 16px when it is focused */
   .side .pane textarea, .field, .rail-form .field, .settings-panel .inp, .settings-panel .sel, .settings-panel .v-search input { font-size: 16px }
@@ -559,7 +615,7 @@ button { cursor: pointer }
    bar and the voice note, or the column would run up into the top bar.
    Shorter than this, the rules below size the orb. */
 @media (max-width: 1023.98px) and (min-height: 551px) {
-  .center:has(.chat-form) .c-mid canvas { max-height: max(70px, calc(100% - 168px)) }
+  .center:has(.chat-form) .c-mid #orb { max-height: max(70px, calc(100% - 176px)) }
 }
 
 @media (max-height: 550px) {
@@ -567,17 +623,18 @@ button { cursor: pointer }
   .center:has(.chat-form) .c-bot { padding-bottom: 10px }
   .round { width: 46px; height: 46px }
   .chat-form { margin-bottom: calc(10px + env(safe-area-inset-bottom)) }
-  .chat-open canvas { display: none }
+  .chat-open #orb { display: none }
   .chat-open .voice-note:empty { display: none }
   #chat-thread { margin: 4px 0 10px }
   #device-panel { max-height: calc(100dvh - 180px) }
-  .center:has(.chat-form) .c-mid:not(.chat-open) canvas { width: min(30dvh, max(42px, calc(100dvh - 310px))); max-height: none }
+  .center:has(.chat-form) .c-mid:not(.chat-open) #orb { width: min(30dvh, max(42px, calc(100dvh - 310px))); max-height: none }
   .caption { min-height: 0; max-height: 3em; overflow: auto; margin-top: 2px }
-  .search-bar { padding: 4px 0 }
+  .search-bar .track { height: 24px }
+  .entries { min-height: 60px }
   .voice-note { min-height: 0; max-height: 3em; overflow: auto }
 }
 
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important }
-  .search-seg.is-telling::before { animation: none }
+  .mark-ring .arc { animation: none }
 }
