@@ -36,6 +36,63 @@ defmodule Iexcat.Voice.ToolsTest do
     assert Projects.read_memory(project) == "- 12345\n"
   end
 
+  test "forget_memory removes the lines that say it, and only those", %{project: project} do
+    :ok =
+      Projects.write_memory(
+        project,
+        "# Tea\n\n- Likes green tea\n- 12345\n* Has a cat\nNo bullet\n"
+      )
+
+    Phoenix.PubSub.subscribe(Iexcat.PubSub, "project:#{project.id}")
+
+    # With its bullet or without, in any case, and a number as a number.
+    assert {:ok, "Removed from memory.", "Forgot: - likes green tea, 12345, No bullet"} =
+             Tools.run(project, "forget_memory", %{
+               "lines" => ["- likes green tea", 12345, "No bullet"]
+             })
+
+    assert Projects.read_memory(project) == "# Tea\n\n* Has a cat\n"
+    assert_receive {:project_files_changed, _, :memory}
+  end
+
+  test "a correction takes the place of the old lines in one call", %{project: project} do
+    memory = "- Has a cat\n- Likes green\n- Likes tea\n- Loves green\n"
+    :ok = Projects.write_memory(project, memory)
+    correct = &Tools.run(project, "forget_memory", %{"lines" => &1, "replacement" => &2})
+
+    assert {:error, _} = correct.(["Likes red"], "Likes blue")
+    # Else the old line would go and the new one with it.
+    assert {:error, _} = correct.(["Likes green"], ["Likes blue"])
+    assert Projects.read_memory(project) == memory
+
+    assert {:ok, "Corrected in memory.", "Memory corrected: - Likes blue"} =
+             correct.(["Likes green", "Loves green"], " - Likes blue ")
+
+    assert Projects.read_memory(project) == "- Has a cat\n- Likes blue\n- Likes tea\n"
+
+    # A number is one, and an empty replacement is none.
+    assert {:ok, "Corrected in memory.", _toast} = correct.(["Has a cat"], 12345)
+    assert {:ok, "Removed from memory.", "Forgot: Likes tea"} = correct.(["Likes tea"], " ")
+    assert Projects.read_memory(project) == "- 12345\n- Likes blue\n"
+  end
+
+  test "forget_memory removes nothing when a line isn't there", %{project: project} do
+    memory = "- Likes green tea\n\n- Has a cat\n"
+    :ok = Projects.write_memory(project, memory)
+
+    for missing <- ["green tea", "Has a dog", "", "-"] do
+      assert {:error, reason} =
+               Tools.run(project, "forget_memory", %{"lines" => ["Has a cat", missing]})
+
+      assert reason =~ "Nothing was changed: MEMORY.md has no line \"#{missing}\"."
+    end
+
+    for args <- [%{}, %{"lines" => []}, %{"lines" => "Has a cat"}, %{"lines" => [%{}]}],
+        do: assert({:error, _} = Tools.run(project, "forget_memory", args))
+
+    assert Projects.read_memory(project) == memory
+  end
+
   test "update_notes replaces AGENTS.md", %{project: project} do
     Phoenix.PubSub.subscribe(Iexcat.PubSub, "project:#{project.id}")
     content = "# Skincare hooks\n\nOpen with the result, then the routine.\n"
@@ -83,7 +140,7 @@ defmodule Iexcat.Voice.ToolsTest do
   end
 
   test "the search tools are offered on their own; definitions/0 stays the memory tools" do
-    assert Enum.map(Tools.definitions(), & &1.name) == ["save_memory", "update_notes"]
+    assert Enum.map(Tools.definitions(), & &1.name) == ~w(save_memory forget_memory update_notes)
     assert [web_search, search_details] = Tools.search()
 
     assert %{name: "web_search", description: description, parameters: parameters} = web_search

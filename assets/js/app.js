@@ -55,6 +55,7 @@ const liveSocket = new LiveSocket("/live", Socket, {
   params: () => ({
     _csrf_token: csrfToken,
     utc_offset: -new Date().getTimezoneOffset(),
+    time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     tab: document.getElementById("side")?.dataset.tab,
     unfolded: document.getElementById("app")?.dataset.unfolded,
   }),

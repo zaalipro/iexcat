@@ -47,6 +47,8 @@ defmodule IexcatWeb.SettingsBrainTest do
     assert has_element?(view, "#brain-pick-brain small", "Default")
     assert has_element?(view, "#brain-add", "Add provider")
     assert has_element?(view, "#brain-name[placeholder='New provider']")
+    # Without a list of models, the backup is typed.
+    assert has_element?(view, "input#brain-backup[placeholder=None]")
     refute has_element?(view, "#brain-default")
     refute has_element?(view, "#brain-remove")
   end
@@ -200,6 +202,74 @@ defmodule IexcatWeb.SettingsBrainTest do
           do: Jason.decode!(body)["reasoning_effort"]
 
     assert efforts == ["xhigh", "xhigh"]
+  end
+
+  test "the backup model is chosen from the list, and tested with its own effort", %{conn: conn} do
+    url =
+      Test.FakeHttp.start(:backup, fn
+        %{method: "GET"} ->
+          models(["m", "spare", "third"])
+
+        %{method: "POST", body: body} ->
+          if Jason.decode!(body)["model"] == "m",
+            do: {200, [{"content-type", "text/event-stream"}], "data: [DONE]\n\n"},
+            else: json(404, %{error: %{message: "no such model"}})
+      end)
+
+    :ok =
+      Settings.put_many([
+        {["brain", "base_url"], url <> "/v1"},
+        {["brain", "model"], "m"},
+        {["brain", "effort"], "low"}
+      ])
+
+    {:ok, view, _} = live(conn, ~p"/settings")
+    render_async(view, 5_000)
+    refute has_element?(view, "#brain-backup option[selected]")
+    refute has_element?(view, "#brain-backup option[value=m]")
+
+    change(view, "#brain-backup-form", "brain", %{"backup_model" => "spare"})
+    assert Settings.backup_model(Settings.brain(Settings.get())) == "spare"
+    assert has_element?(view, "#brain-backup option[value=spare][selected]")
+
+    view |> element("#test-brain") |> render_click()
+    render_async(view, 5_000)
+    assert has_element?(view, "#brain-test-status.err", "spare: The Brain endpoint couldn't find")
+    assert has_element?(view, "#brain-test-status", "m started replying in")
+
+    asked =
+      for %{method: "POST", body: body} <- Test.FakeHttp.requests(:backup),
+          do: body |> Jason.decode!() |> Map.take(~w(model reasoning_effort))
+
+    assert asked == [%{"model" => "m", "reasoning_effort" => "low"}, %{"model" => "spare"}]
+
+    # The model itself is no backup.
+    change(view, "#brain-model-form", "brain", %{"model" => "spare"})
+    assert Settings.backup_model(Settings.brain(Settings.get())) == nil
+    refute has_element?(view, "#brain-backup option[selected]")
+
+    change(view, "#brain-backup-form", "brain", %{"backup_model" => ""})
+    assert Settings.get()["brain"]["backup_model"] == ""
+  end
+
+  test "the first browser sets the time zone, then only Settings does", %{conn: conn} do
+    open = fn zone ->
+      conn |> put_connect_params(%{"time_zone" => zone}) |> live(~p"/settings")
+    end
+
+    {:ok, view, _} = open.("Mars/Olympus")
+    assert Settings.get()["clock"]["time_zone"] == nil
+    assert has_element?(view, "#time-zone option[value=UTC][selected]")
+
+    {:ok, view, _} = open.("Asia/Tbilisi")
+    assert has_element?(view, "#time-zone option[value='Asia/Tbilisi'][selected]")
+    {:ok, view, _} = open.("Europe/Berlin")
+    assert Settings.get()["clock"]["time_zone"] == "Asia/Tbilisi"
+
+    zone = %{"s" => %{"clock" => %{"time_zone" => "America/New_York"}}}
+    view |> form("#clock-form", zone) |> render_change()
+    assert Settings.get()["clock"]["time_zone"] == "America/New_York"
+    assert has_element?(view, "#time-zone option[selected]", "America/New York")
   end
 
   test "the answer length is chosen under Answers, with its spoken time", %{conn: conn} do

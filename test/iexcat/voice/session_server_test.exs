@@ -4,7 +4,7 @@ defmodule Iexcat.Voice.SessionServerTest do
   import ExUnit.CaptureLog
   import Test.SessionHelpers
 
-  alias Iexcat.{Projects, ProviderError, Sessions, Settings}
+  alias Iexcat.{Clock, Projects, ProviderError, Sessions, Settings}
   alias Iexcat.Voice.SessionServer
 
   # 100 ms of 16 kHz PCM16.
@@ -29,7 +29,7 @@ defmodule Iexcat.Voice.SessionServerTest do
 
     :ok = SessionServer.text(pid, "Please save 12345.", false)
     assert_receive {:brain_request, 1, %{"tools" => tools, "messages" => [system | _]}}, 5_000
-    assert Enum.map(tools, & &1["function"]["name"]) == ["save_memory", "update_notes"]
+    assert Enum.map(tools, & &1["function"]["name"]) == ~w(save_memory forget_memory update_notes)
     assert system["content"] =~ "call save_memory in that same reply"
 
     :ok = Settings.put(["memory", "enabled"], false)
@@ -369,6 +369,50 @@ defmodule Iexcat.Voice.SessionServerTest do
     assert_receive {:session_event, {:toast, "Saved to memory: " <> _}}, @reply_timeout
     assert_receive {:session_event, {:state, :idle}}, @reply_timeout
     assert digits(Projects.read_memory(project)) =~ "12345"
+  end
+
+  @tag :groq
+  test "a typed request to forget something removes only that line",
+       %{project: project, session: session} do
+    put_groq_brain()
+    :ok = Projects.write_memory(project, "- Favourite colour is green\n- Has a cat named Tom\n")
+    pid = start_session(session)
+
+    :ok = SessionServer.text(pid, "Forget that I have a cat.", false)
+    assert_receive {:session_event, {:toast, "Forgot: " <> _}}, @reply_timeout
+    assert_receive {:session_event, {:state, :idle}}, @reply_timeout
+    assert Projects.read_memory(project) == "- Favourite colour is green\n"
+  end
+
+  @tag :groq
+  test "a correction replaces the old line", %{project: project, session: session} do
+    put_groq_brain()
+    :ok = Projects.write_memory(project, "- Favourite colour is green\n- Has a cat named Tom\n")
+    pid = start_session(session)
+
+    text = "You saved my favourite colour wrong. It's blue, not green. Correct your memory."
+    :ok = SessionServer.text(pid, text, false)
+    assert_receive {:session_event, {:toast, _}}, @reply_timeout
+    assert_receive {:session_event, {:state, :idle}}, @reply_timeout
+    memory = Projects.read_memory(project)
+    assert memory =~ "Has a cat named Tom"
+    assert memory =~ ~r/blue/i
+    refute memory =~ "Favourite colour is green"
+  end
+
+  # Kiritimati is 14 hours ahead of UTC, so for most of the day it is
+  # tomorrow there.
+  @tag :groq
+  test "the assistant knows the local day", %{session: session} do
+    put_groq_brain()
+    :ok = Settings.put(["clock", "time_zone"], "Pacific/Kiritimati")
+    pid = start_session(session)
+
+    :ok = SessionServer.text(pid, "What day of the week is it for me right now?", false)
+    assert_receive {:session_event, {:state, :idle}}, @reply_timeout
+    [day | _] = String.split(Clock.now("Pacific/Kiritimati"), ",")
+    assert [%{role: "assistant", content: answer}] = tl(Sessions.transcript(session.id))
+    assert answer =~ day
   end
 
   # A voice reply that the user started talking over while it was thinking,

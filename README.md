@@ -43,6 +43,8 @@ If no Groq key can speak because acceptance is pending, voice mode sends the rem
 
 Under **Settings → Brain**, **Add provider** adds another endpoint with its own name, API format, keys, model and thinking effort. **Make default** sets the one conversations use. **Refresh list** fetches the endpoint's models again; otherwise a list is kept for 6 hours. **Test connection** sends the chosen thinking effort too, so you see it if a model refuses it.
 
+**Backup model**, for each provider, names another model at the same endpoint. It takes over a reply when the provider's own model fails, or hasn't started to answer after 4 seconds (30 with files attached), and a short note on the screen says so. Thinking counts, so a model that thinks for longer needs a lower effort or no backup. The backup uses its default effort, and the next reply starts with the provider's own model again. **Test connection** tries both.
+
 **Settings → Answers** sets how long replies are: Short, Medium or Long. Asking for a longer or shorter answer still works at any setting.
 
 ## Attached files
@@ -64,6 +66,12 @@ Files are kept in the database with their conversation, count towards your backu
 - Use the two arrows beside the session title to collapse or reopen each desktop sidebar. Both positions are saved on the server.
 - Drag a sidebar's inner edge to resize it, or the line above the text at the bottom of **Activity**. Double-click an edge for its usual size, or focus it and use the arrow keys. This browser remembers the sizes.
 - Right-click a project or session in the left sidebar to open its menu. On a phone, press and hold it in the projects sheet instead. From the keyboard, press **Shift+F10** or the **Menu** key. The menu has **Rename**, **Pin** or **Unpin**, and **Delete**; a project's menu also has **New session**. Double-clicking the name in the desktop sidebar also renames it. **Delete** asks for a second click first. Deleting a project also deletes its sessions and its folder, with its `AGENTS.md` and `MEMORY.md`.
+
+## Memory and time
+
+Say "remember that…" and iexcat adds a line to the project's `MEMORY.md`. Say "forget that…" and it removes the lines that say it, or replaces a line when you correct it. The conversation itself still has what was said. You can also edit the file in the **Memory** tab.
+
+iexcat knows your date and time. The time zone comes from the first browser that opens it; change it under **Settings → Date and time**.
 
 ## Web search
 

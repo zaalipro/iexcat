@@ -22,6 +22,7 @@ defmodule IexcatWeb.Activity do
   import IexcatWeb.AttachmentComponents, only: [attached: 1]
 
   alias Iexcat.Searches
+  alias Iexcat.Voice.Tools
   alias Phoenix.LiveView.JS
 
   @filters [all: "All", talk: "Talk", searches: "Searches", saved: "Saved"]
@@ -574,6 +575,7 @@ defmodule IexcatWeb.Activity do
   defp mark_icon(kind) when kind in ["failed", :failed], do: "hero-exclamation-circle"
   defp mark_icon(:search), do: "hero-magnifying-glass"
   defp mark_icon(:saved), do: "hero-bookmark"
+  defp mark_icon(:forgotten), do: "hero-trash"
   defp mark_icon(:notes), do: "hero-pencil"
   defp mark_icon(:summary), do: "hero-archive-box"
 
@@ -649,6 +651,17 @@ defmodule IexcatWeb.Activity do
 
   defp row(%{role: "tool", tool_name: "save_memory"} = m),
     do: [entry(:failed, :saved, "Memory not saved", "Memory not saved", m, note: m.content)]
+
+  defp row(%{role: "tool", tool_name: "forget_memory", content: "Removed from memory."} = m),
+    do: [entry(:forgotten, :saved, "Forgotten", Enum.join(m.tool_args["lines"], "\n"), m)]
+
+  defp row(%{role: "tool", tool_name: "forget_memory", content: "Corrected in memory."} = m) do
+    note = "Instead of: " <> Enum.join(m.tool_args["lines"], ", ")
+    [entry(:saved, :saved, "Memory corrected", Tools.replacement(m.tool_args), m, note: note)]
+  end
+
+  defp row(%{role: "tool", tool_name: "forget_memory"} = m),
+    do: [entry(:failed, :saved, "Memory not changed", "Memory not changed", m, note: m.content)]
 
   defp row(%{role: "tool", tool_name: "update_notes", content: "Notes updated."} = m) do
     note = "You can read them in the Notes tab."

@@ -133,6 +133,29 @@ defmodule Iexcat.Projects do
     write_memory(project, current <> sep <> "- " <> String.trim(text) <> "\n")
   end
 
+  @doc """
+  Removes these lines from `MEMORY.md`, with or without their bullets and in
+  any case, and puts `new`, if any, in their place. If one isn't there, nothing
+  changes and it is returned.
+  """
+  @spec forget_memory(Project.t(), [String.t()], String.t() | nil) :: :ok | {:error, String.t()}
+  def forget_memory(project, lines, new \\ nil) do
+    saved = project |> read_memory() |> String.split("\n")
+    known = for line <- saved, bare(line) != "", do: bare(line)
+
+    if missing = Enum.find(lines, &(bare(&1) not in known)) do
+      {:error, missing}
+    else
+      gone? = &(bare(&1) in Enum.map(lines, fn line -> bare(line) end))
+      {above, rest} = Enum.split_while(saved, &(not gone?.(&1)))
+      new = if new, do: ["- " <> unbullet(new)], else: []
+      write_memory(project, Enum.join(above ++ new ++ Enum.reject(rest, gone?), "\n"))
+    end
+  end
+
+  defp bare(line), do: line |> unbullet() |> String.downcase()
+  defp unbullet(line), do: line |> String.replace(~r/^\s*[-*]\s+/, "") |> String.trim()
+
   defp read(project, kind) do
     case File.read(path(project, kind)) do
       {:ok, content} -> content

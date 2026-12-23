@@ -49,7 +49,8 @@ defmodule Iexcat.Settings do
       "format" => "openai_chat",
       "base_url" => "",
       "model" => "",
-      "effort" => nil
+      "effort" => nil,
+      "backup_model" => ""
     },
     "answers" => %{"length" => "short"},
     "mouth" => %{
@@ -71,6 +72,8 @@ defmodule Iexcat.Settings do
         "Summarize the conversation so far. Keep decisions, open questions, numbers and anything I asked you to remember. Drop small talk."
     },
     "search" => %{"enabled" => true, "tavily_url" => nil},
+    # Set by the first browser that opens the app, then in Settings.
+    "clock" => %{"time_zone" => nil},
     "look" => %{"playful" => false, "text_size" => 100},
     "panels" => %{"rail" => true, "side" => true},
     "shortcuts" => %{"hold" => "Space", "toggle" => "Alt+KeyV"},
@@ -136,6 +139,11 @@ defmodule Iexcat.Settings do
   defp brain_label(%{"name" => name, "base_url" => url}) do
     Enum.find([name, URI.parse(url || "").host], "New provider", &(&1 not in [nil, ""]))
   end
+
+  @doc "The model that takes over when `brain`'s own fails or is slow, or nil."
+  @spec backup_model(map()) :: String.t() | nil
+  def backup_model(%{"backup_model" => backup, "model" => model}),
+    do: if(backup not in ["", model], do: backup)
 
   @doc "Adds a Brain provider after the others."
   @spec add_brain() :: {:ok, String.t()}

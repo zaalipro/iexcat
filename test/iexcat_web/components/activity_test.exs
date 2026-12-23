@@ -18,6 +18,14 @@ defmodule IexcatWeb.ActivityTest do
       tool(8, "save_memory", %{}, "The text is missing."),
       tool(9, "update_notes", %{"content" => "# Notes"}, "Notes updated."),
       tool(10, "update_notes", %{"content" => 42}, "content must be text."),
+      tool(13, "forget_memory", %{"lines" => ["Likes red.", "12345"]}, "Removed from memory."),
+      tool(14, "forget_memory", %{"lines" => ["Likes red."]}, "Nothing was changed."),
+      tool(
+        15,
+        "forget_memory",
+        %{"lines" => ["Likes red."], "replacement" => " Likes blue. "},
+        "Corrected in memory."
+      ),
       message(11, "assistant", "The RAV4."),
       %{message(12, "assistant", "It sold") | interrupted: true}
     ]
@@ -35,6 +43,9 @@ defmodule IexcatWeb.ActivityTest do
                {"msg-8", :failed, :saved, "Memory not saved", "Memory not saved"},
                {"msg-9", :notes, :saved, "Notes updated", "Notes updated"},
                {"msg-10", :failed, :saved, "Notes not updated", "Notes not updated"},
+               {"msg-13", :forgotten, :saved, "Forgotten", "Likes red.\n12345"},
+               {"msg-14", :failed, :saved, "Memory not changed", "Memory not changed"},
+               {"msg-15", :saved, :saved, "Memory corrected", "Likes blue."},
                {"msg-11", :answer, :talk, "Answered", "The RAV4."},
                {"msg-12", :answer, :talk, "Stopped", "It sold"}
              ]

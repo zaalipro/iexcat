@@ -4,8 +4,9 @@ defmodule Iexcat.Brain do
   OpenAI Chat Completions, Anthropic Messages or OpenAI Responses.
 
   `stream/3` runs in the caller's process and calls `on_event` with
-  `{:text, delta}`, then `{:tool_call, call}` per tool call and `{:usage, map}`
-  once the stream ends. Reasoning deltas are dropped. To cancel, kill the
+  `{:text, delta}`, `{:calling, true}` when the first tool call begins, then
+  `{:tool_call, call}` per tool call and `{:usage, map}` once the stream
+  ends. Reasoning deltas are dropped. To cancel, kill the
   process running it.
 
   Each adapter implements this behaviour: it builds the request and folds its
@@ -24,7 +25,8 @@ defmodule Iexcat.Brain do
           optional(:api_key) => String.t() | nil,
           optional(:api_keys) => [String.t()]
         }
-  @type event :: {:text, String.t()} | {:tool_call, map()} | {:usage, map()}
+  @type event ::
+          {:text, String.t()} | {:calling, true} | {:tool_call, map()} | {:usage, map()}
   @type result :: %{
           text: String.t(),
           tool_calls: [Request.tool_call()],
@@ -115,6 +117,7 @@ defmodule Iexcat.Brain do
 
         case fold(adapter, events, state.acc, on_event) do
           {:ok, acc} ->
+            if state.acc.calls == %{} and acc.calls != %{}, do: on_event.({:calling, true})
             {:cont, {req, Req.Response.put_private(resp, :brain, %{buf: rest, acc: acc})}}
 
           {:error, body} ->

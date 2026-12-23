@@ -23,7 +23,7 @@ defmodule IexcatWeb.SettingsComponent do
   """
   use IexcatWeb, :live_component
 
-  alias Iexcat.{Auth, Brain, Catalog, Keys, Mcp, ProviderError, Settings}
+  alias Iexcat.{Auth, Brain, Catalog, Clock, Keys, Mcp, ProviderError, Settings}
   alias Iexcat.Mcp.Paste
   alias Iexcat.Providers.{Cohere, ElevenLabs, Groq}
 
@@ -112,6 +112,7 @@ defmodule IexcatWeb.SettingsComponent do
     {["memory", "keep_recent"], {:int, 1, 10_000}},
     {["memory", "compact_prompt"], :string},
     {["search", "enabled"], :bool},
+    {["clock", "time_zone"], :time_zone},
     {["look", "playful"], :bool}
   ]
 
@@ -120,7 +121,8 @@ defmodule IexcatWeb.SettingsComponent do
     {"name", :trim},
     {"format", {:one_of, Enum.map(@formats, &elem(&1, 0))}},
     {"base_url", :trim},
-    {"effort", :effort}
+    {"effort", :effort},
+    {"backup_model", :trim}
   ]
 
   @impl true
@@ -128,6 +130,7 @@ defmodule IexcatWeb.SettingsComponent do
     {:ok,
      assign(socket,
        loaded: false,
+       time_zones: Clock.zones(),
        statuses: Map.new(@key_names, &{&1, %{}}),
        key_notes: %{},
        groq_models: nil,
@@ -335,11 +338,16 @@ defmodule IexcatWeb.SettingsComponent do
     brain = Settings.brain(Settings.get(), socket.assigns.brain_view)
     config = Brain.config(brain)
 
+    # The backup model is asked as a reply asks it: with its own effort.
+    models = [{brain["model"], brain["effort"]}, {Settings.backup_model(brain), nil}]
+
     {:noreply,
      socket
      |> assign(brain_test: :testing)
      |> start_async({:brain_test, brain["id"]}, fn ->
-       {config.model, Brain.test_connection(config, brain["effort"])}
+       for {model, effort} <- models, model do
+         {model, Brain.test_connection(%{config | model: model}, effort)}
+       end
      end)}
   end
 
@@ -482,16 +490,21 @@ defmodule IexcatWeb.SettingsComponent do
      end}
   end
 
-  def handle_async({:brain_test, _id}, {:ok, {model, result}}, socket) do
-    status =
-      case result do
-        {:ok, %{first_token_ms: ms, tools: tools}} ->
-          tools_text = if tools, do: ", and tool calling works", else: ""
-          {:ok, "Connected. #{model} started replying in #{ms} ms#{tools_text}."}
+  def handle_async({:brain_test, _id}, {:ok, results}, socket) do
+    failed =
+      for {model, {:error, e}} <- results,
+          do: if(match?([_], results), do: "", else: "#{model}: ") <> ProviderError.message(e)
 
-        {:error, e} ->
-          {:err, ProviderError.message(e)}
+    works =
+      for {model, {:ok, %{first_token_ms: ms, tools: tools}}} <- results do
+        tools_text = if tools, do: ", and tool calling works", else: ""
+        "#{model} started replying in #{ms} ms#{tools_text}."
       end
+
+    status =
+      if failed == [],
+        do: {:ok, Enum.join(["Connected." | works], " ")},
+        else: {:err, Enum.join(failed ++ works, " ")}
 
     {:noreply, assign(socket, brain_test: status)}
   end
@@ -867,6 +880,7 @@ defmodule IexcatWeb.SettingsComponent do
     end
   end
 
+  defp cast(:time_zone, value), do: cast({:one_of, Clock.zones()}, value)
   defp cast(:effort, ""), do: {:ok, nil}
 
   defp cast(:effort, value),
@@ -1375,6 +1389,7 @@ defmodule IexcatWeb.SettingsComponent do
           if(trimmed(tavily_url) in [nil, ""], do: nil, else: URI.parse(tavily_url).host || ""),
         tavily_example: @tavily_example,
         look: s["look"],
+        time_zone: s["clock"]["time_zone"] || "UTC",
         brain_custom?: brain_custom?,
         compact_custom?:
           assigns.compact_custom or s["memory"]["compact_at"] not in @compact_presets,
@@ -1716,19 +1731,51 @@ defmodule IexcatWeb.SettingsComponent do
                 <.options options={@efforts} selected={@brain["effort"] || ""} />
               </select>
             </form>
-            <div class="f">
-              <div class="lb">&nbsp;</div>
-              <button
-                type="button"
-                class="btn wide"
-                id="test-brain"
-                phx-click="test_brain"
-                phx-target={@myself}
-                disabled={@brain_test == :testing}
+            <form class="f" id="brain-backup-form" phx-change="save" phx-target={@myself}>
+              <label for="brain-backup">Backup model</label>
+              <select
+                :if={@brain_models}
+                class="sel"
+                id="brain-backup"
+                name={"s[#{@brain["id"]}][backup_model]"}
               >
-                Test connection
-              </button>
-            </div>
+                <option value="">None</option>
+                <.options
+                  options={
+                    (@brain_models -- [@brain["model"]])
+                    |> Enum.map(&{&1, &1})
+                    |> with_current(Settings.backup_model(@brain))
+                  }
+                  selected={Settings.backup_model(@brain)}
+                />
+              </select>
+              <input
+                :if={!@brain_models}
+                class="inp"
+                id="brain-backup"
+                name={"s[#{@brain["id"]}][backup_model]"}
+                value={@brain["backup_model"]}
+                placeholder="None"
+                autocomplete="off"
+                spellcheck="false"
+                phx-debounce="blur"
+              />
+            </form>
+          </div>
+          <p class="hint" id="brain-backup-hint">
+            The backup model takes over when the model fails, or hasn't started to answer after 4 seconds, thinking included. With files attached it gets 30 seconds.
+          </p>
+          <div class="f">
+            <button
+              type="button"
+              class="btn wide"
+              id="test-brain"
+              phx-click="test_brain"
+              phx-target={@myself}
+              disabled={@brain_test == :testing}
+            >
+              Test connection
+            </button>
           </div>
           <.status id="brain-test-status" line={test_line(@brain_test)} />
           <div :if={length(@brains) > 1} class="f btns">
@@ -2294,6 +2341,25 @@ defmodule IexcatWeb.SettingsComponent do
             <input type="hidden" name="token" value={@renew_token} />
           </.form>
         </div>
+
+        <%!-- Date and time --%>
+        <form class="st" id="clock-form" phx-change="save" phx-target={@myself}>
+          <div class="st-h">
+            <h3>Date and time</h3>
+          </div>
+          <div class="f">
+            <label for="time-zone">Time zone</label>
+            <select class="sel" id="time-zone" name="s[clock][time_zone]">
+              <.options
+                options={Enum.map(@time_zones, &{&1, String.replace(&1, "_", " ")})}
+                selected={@time_zone}
+              />
+            </select>
+          </div>
+          <p class="hint" id="clock-hint">
+            iexcat uses it to know the time and what "today" and "tomorrow" mean. Your first visit set it from your browser.
+          </p>
+        </form>
 
         <%!-- Look --%>
         <form class="st" id="look-form" phx-change="save" phx-target={@myself}>

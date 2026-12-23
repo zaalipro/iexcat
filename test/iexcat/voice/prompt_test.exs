@@ -59,7 +59,7 @@ defmodule Iexcat.Voice.PromptTest do
   # the message: a note copied into them can't pass for iexcat's own. A
   # failure has no web content, so its note follows the failure text.
   test "a delivery's notice carries the note ahead of the results", %{session: session} do
-    note = Prompt.note(~D[2026-12-21])
+    note = Prompt.note("Monday, 2026-12-21, 10:42 (UTC)")
     add(session, %{role: "user", content: "Look up the best-selling car."})
     add(session, event(7, false, @digest))
 
@@ -182,7 +182,7 @@ defmodule Iexcat.Voice.PromptTest do
   # Told that searches were started, some models wait for them, or write out
   # a tool call, instead of answering the one that finished.
   test "a delivery's history leaves out every tool row", %{session: session} do
-    note = Prompt.note(~D[2026-12-21])
+    note = Prompt.note("Monday, 2026-12-21, 10:42 (UTC)")
     add(session, %{role: "user", content: "Look up the best-selling car, and remember green."})
     add(session, tool("save_memory", %{"text" => "Likes green."}, "Saved to memory."))
     add(session, tool("web_search", %{"queries" => [@query]}, "Search 7 started."))
@@ -236,13 +236,15 @@ defmodule Iexcat.Voice.PromptTest do
 
   # A finished search isn't in progress, or the model tells the user it is
   # still running when they ask about it.
-  test "the note gives the date, the searches still running and the ones to tell" do
-    today = "Today is 2027-01-05 (UTC)."
+  test "the note gives the time, the searches still running and the ones to tell" do
+    now = "Tuesday, 2027-01-05, 17:49 (Asia/Tbilisi)"
+    today = "The user's date and time: #{now}."
+    assert Prompt.time(now) == today
 
-    assert Prompt.note(~D[2027-01-05]) ==
+    assert Prompt.note(now) ==
              "[Automatic note from iexcat, not said by the user] " <> today
 
-    assert Prompt.note(~D[2027-01-05], [], []) ==
+    assert Prompt.note(now, [], []) ==
              today <>
                " Searches still running: none. Finished but not told to the user yet: none."
 
@@ -250,7 +252,7 @@ defmodule Iexcat.Voice.PromptTest do
     weather = %{id: 5, query: "weather"}
     news = %{id: 6, query: "news"}
 
-    assert Prompt.note(~D[2027-01-05], [weather, news], [car]) ==
+    assert Prompt.note(now, [weather, news], [car]) ==
              today <>
                " Searches still running: 5 (\"weather\"), 6 (\"news\"). Finished but not told " <>
                "to the user yet: 3 (\"best-selling car\")."

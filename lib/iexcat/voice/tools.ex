@@ -2,9 +2,10 @@ defmodule Iexcat.Voice.Tools do
   @moduledoc """
   The assistant's tools, offered per feature.
 
-  Memory (`definitions/0`): `save_memory` appends a bullet to `MEMORY.md`
-  and `update_notes` replaces `AGENTS.md`. Both write through
-  `Iexcat.Projects`, which broadcasts the change, and `run/3` runs them.
+  Memory (`definitions/0`): `save_memory` appends a bullet to `MEMORY.md`,
+  `forget_memory` removes or corrects lines and `update_notes` replaces
+  `AGENTS.md`. They write through `Iexcat.Projects`, which broadcasts the
+  change, and `run/3` runs them.
 
   Web search (`search/0`): `web_search` starts a search in the background
   and `search_details` reads the results of finished ones. Only their
@@ -26,6 +27,32 @@ defmodule Iexcat.Voice.Tools do
         "text" => %{"type" => "string", "description" => "What to remember, in one line."}
       },
       "required" => ["text"]
+    }
+  }
+
+  # A list, for models that make one tool call per response. A correction is one
+  # call too: asked to remove a line and save another, a model forgot to save.
+  @forget_memory %{
+    name: "forget_memory",
+    description:
+      "Remove lines from the project's memory (MEMORY.md). Call it when the user asks you to " <>
+        "forget something, or, with a replacement, when they correct what is saved.",
+    parameters: %{
+      "type" => "object",
+      "properties" => %{
+        "lines" => %{
+          "type" => "array",
+          "items" => %{"type" => "string"},
+          "description" =>
+            "The lines to remove, each copied exactly from MEMORY.md without its dash."
+        },
+        "replacement" => %{
+          "type" => "string",
+          "description" =>
+            "Only for a correction: the corrected line, which takes the place of those lines."
+        }
+      },
+      "required" => ["lines"]
     }
   }
 
@@ -92,7 +119,7 @@ defmodule Iexcat.Voice.Tools do
 
   @doc "The memory tools."
   @spec definitions() :: [Iexcat.Brain.Request.tool()]
-  def definitions, do: [@save_memory, @update_notes]
+  def definitions, do: [@save_memory, @forget_memory, @update_notes]
 
   @doc "The web search tools."
   @spec search() :: [Iexcat.Brain.Request.tool()]
@@ -116,13 +143,43 @@ defmodule Iexcat.Voice.Tools do
     end
   end
 
+  def run(project, "forget_memory", %{"lines" => [_ | _] = lines} = args) do
+    if Enum.all?([args["replacement"] || "" | lines], &(is_binary(&1) or is_number(&1))) do
+      lines = Enum.map(lines, &to_string/1)
+      new = replacement(args)
+
+      case Projects.forget_memory(project, lines, new) do
+        :ok when new != nil ->
+          {:ok, "Corrected in memory.", "Memory corrected: #{new}"}
+
+        :ok ->
+          {:ok, "Removed from memory.", "Forgot: #{Enum.join(lines, ", ")}"}
+
+        {:error, line} ->
+          {:error,
+           "Nothing was changed: MEMORY.md has no line \"#{line}\". Copy each line exactly."}
+      end
+    else
+      {:error, "Nothing was changed: each line and the replacement has to be a text."}
+    end
+  end
+
   def run(project, "update_notes", %{"content" => content}) when is_binary(content) do
     :ok = Projects.write_notes(project, content)
     {:ok, "Notes updated.", "Notes updated"}
   end
 
-  def run(_project, name, _args) when name in ["save_memory", "update_notes"],
+  def run(_project, name, _args) when name in ["save_memory", "forget_memory", "update_notes"],
     do: {:error, "#{name} was called with missing or invalid arguments."}
 
   def run(_project, name, _args), do: {:error, "There is no tool called #{name}."}
+
+  @doc "The corrected line of a `forget_memory` call, or nil when it only forgets."
+  @spec replacement(map()) :: String.t() | nil
+  def replacement(%{"replacement" => new}) when is_binary(new) or is_number(new) do
+    new = new |> to_string() |> String.trim()
+    if new != "", do: new
+  end
+
+  def replacement(_args), do: nil
 end

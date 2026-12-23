@@ -58,7 +58,7 @@ defmodule Iexcat.Voice.SessionServer do
 
   require Logger
 
-  alias Iexcat.{Attachments, Brain, Projects, ProviderError, Searches, Sessions, Settings}
+  alias Iexcat.{Attachments, Brain, Clock, Projects, ProviderError, Searches, Sessions, Settings}
   alias Iexcat.Brain.Request
   alias Iexcat.Searches.{Runner, Search}
 
@@ -88,7 +88,12 @@ defmodule Iexcat.Voice.SessionServer do
   # database raise, so it never reaches a query.
   @max_search_id 9_223_372_036_854_775_807
   # What a reply can't run in the rounds after one that called search_details.
-  @after_web ~w(save_memory update_notes web_search)
+  @after_web ~w(save_memory forget_memory update_notes web_search)
+  # How long a model with a backup may take to start its answer, in
+  # milliseconds: files take a while to arrive and to be looked at.
+  # `config :iexcat, :brain_patience_ms` overrides the first.
+  @patience_ms 4_000
+  @file_patience_ms 30_000
   # Milliseconds: the quiet gap before an answer is read out, and how long a
   # search may take. `config :iexcat, :web_search_timing` overrides them.
   @timing [gap_ms: 1_500, deadline_ms: 60_000]
@@ -745,7 +750,7 @@ defmodule Iexcat.Voice.SessionServer do
   #
   # `opts[:delivery]` is the search a delivery answers, and `opts[:event]`
   # its event row. It gets no tools, that search's results in full, and a
-  # note with today's date. Every other request that offers search gets the
+  # note with the time. Every other request that offers search gets the
   # searches not answered yet in its note too.
   defp start_reply(s, user_message, mode \\ :voice, opts \\ []) do
     turn = s.turn + 1
@@ -757,13 +762,13 @@ defmodule Iexcat.Voice.SessionServer do
     tools = offered_tools(settings, delivery)
     offered = Enum.map(tools, & &1.name)
 
-    today = Date.utc_today()
+    now = Clock.now(settings["clock"]["time_zone"])
 
     note =
       cond do
-        delivery -> Prompt.note(today)
-        "web_search" in offered -> Prompt.note(today, running_searches(s), s.queue)
-        true -> nil
+        delivery -> Prompt.note(now)
+        "web_search" in offered -> Prompt.note(now, running_searches(s), s.queue)
+        true -> Prompt.time(now)
       end
 
     ctx = %{
@@ -775,6 +780,8 @@ defmodule Iexcat.Voice.SessionServer do
       session: session,
       mode: mode,
       brain: Brain.config(brain),
+      # The model that takes over, nil without one, or :answering once it has.
+      backup: Settings.backup_model(brain),
       offered: offered,
       # The model that is sent the files. An answer to a search does without.
       reader: if(delivery, do: nil, else: Attachments.reader(brain)),
@@ -1445,12 +1452,20 @@ defmodule Iexcat.Voice.SessionServer do
   end
 
   # The reply loop's flags, kept across its retries: whether it compacted,
-  # the tool rounds run so far, the text each round streamed (newest first),
+  # the tool rounds run so far, whether the model answering now called any of
+  # those tools, the text each round streamed (newest first),
   # the searches it read with search_details, and whether it has read web
   # results: a round called search_details, or it is a delivery, which reads
   # them before it writes anything.
   defp generate_reply(ctx) do
-    flags = %{compacted: false, rounds: 0, said: [], read: [], web_round: ctx.delivery != nil}
+    flags = %{
+      compacted: false,
+      rounds: 0,
+      called: false,
+      said: [],
+      read: [],
+      web_round: ctx.delivery != nil
+    }
 
     with {:ok, usage, ctx} <- converse(ctx, ctx.request, flags) do
       send(ctx.server, {:turn, ctx.turn, :replied})
@@ -1463,7 +1478,7 @@ defmodule Iexcat.Voice.SessionServer do
   # the reply ends with that round (acknowledgement/3). The next round's calls
   # are refused, so that the Brain still answers.
   defp converse(ctx, request, flags) do
-    case Brain.stream(ctx.brain, request, &brain_event(ctx, &1)) do
+    case ask(ctx, request) do
       {:ok, %{tool_calls: [_ | _] = calls} = result} when flags.rounds <= @max_rounds ->
         said = [result.text | flags.said]
         end_round(ctx, said)
@@ -1489,40 +1504,133 @@ defmodule Iexcat.Voice.SessionServer do
         end
 
       {:ok, result} ->
-        end_round(ctx, [result.text | flags.said])
-        {:ok, result.usage, ctx}
+        said = [result.text | flags.said]
 
-      {:error, %ProviderError{kind: :tools_unsupported}}
-      when request.tools != [] and flags.rounds == 0 ->
+        if is_binary(ctx.backup) and Enum.all?(said, &(String.trim(&1) == "")) do
+          hand_over(ctx, request, flags, "sent nothing")
+        else
+          end_round(ctx, said)
+          {:ok, result.usage, ctx}
+        end
+
+      {:error, e, said?} ->
+        recover(ctx, request, flags, e, said?)
+
+      :slow ->
+        hand_over(ctx, request, flags, "took too long")
+    end
+  end
+
+  # One Brain call. It runs in a task of its own, so that a model with a backup
+  # can be dropped when it is `:slow`: it said and called nothing in time. An
+  # error tells whether the model had said something before it.
+  defp ask(ctx, request) do
+    reply = self()
+    ref = make_ref()
+    task = Task.async(fn -> Brain.stream(ctx.brain, request, &send(reply, {ref, &1})) end)
+
+    patience =
+      cond do
+        not is_binary(ctx.backup) -> :infinity
+        Prompt.files(request.messages) != [] -> @file_patience_ms
+        true -> Application.get_env(:iexcat, :brain_patience_ms, @patience_ms)
+      end
+
+    try do
+      await_answer(ctx, task.ref, ref, patience, false)
+    after
+      # Also when the Mouth fails while the model still writes.
+      Task.shutdown(task, :brutal_kill)
+    end
+  end
+
+  defp await_answer(ctx, ended, ref, patience, said?) do
+    receive do
+      {^ref, event} ->
+        brain_event(ctx, event)
+        await_answer(ctx, ended, ref, :infinity, said? or match?({:text, _}, event))
+
+      {^ended, {:error, e}} ->
+        {:error, e, said?}
+
+      {^ended, result} ->
+        result
+    after
+      patience -> :slow
+    end
+  end
+
+  # What follows a failed call: the same model again without what it refused,
+  # else the backup model. Not once it said something: that would be said twice.
+  defp recover(_ctx, _request, _flags, e, true), do: failed(e)
+
+  defp recover(ctx, request, flags, e, false) do
+    files = Prompt.files_to_drop(request.messages)
+
+    cond do
+      # A model that called tools in this reply supports them, so a later
+      # complaint about them turns nothing off.
+      e.kind == :tools_unsupported and request.tools != [] and not flags.called ->
         ctx = turn_off_features(ctx, request.tools)
         request = put_tools(%{request | messages: history(ctx, flags.read)}, ctx, [])
         converse(ctx, request, flags)
 
-      {:error, %ProviderError{kind: :context_length}} when not flags.compacted ->
+      e.kind == :context_length and not flags.compacted ->
         session = Sessions.get_session!(ctx.session_id)
 
-        with {:ok, _summary} <- Compactor.compact(session, ctx.project, ctx.settings, ctx.brain) do
-          ctx = %{ctx | session: Sessions.get_session!(ctx.session_id)}
-          request = put_tools(%{request | messages: history(ctx, flags.read)}, ctx, request.tools)
-          converse(ctx, request, %{flags | compacted: true})
-        end
+        case Compactor.compact(session, ctx.project, ctx.settings, ctx.brain) do
+          {:ok, _summary} ->
+            ctx = %{ctx | session: Sessions.get_session!(ctx.session_id)}
+            messages = history(ctx, flags.read)
+            request = put_tools(%{request | messages: messages}, ctx, request.tools)
+            converse(ctx, request, %{flags | compacted: true})
 
-      # A Brain that returned tool calls in this reply supports tools, so a
-      # later complaint about them turns nothing off.
-      {:error, %ProviderError{kind: :tools_unsupported} = e} ->
-        {:error, %{e | kind: :bad_request}}
+          {:error, _} when is_binary(ctx.backup) ->
+            hand_over(ctx, request, flags, "failed")
+
+          error ->
+            error
+        end
 
       # The model may take no files, or not these, or fewer.
-      {:error, %ProviderError{kind: kind} = e}
-      when kind in [:bad_request, :not_found, :context_length] ->
-        case Prompt.files_to_drop(request.messages) do
-          [] -> {:error, e}
-          files -> converse_without(files, ctx, request, flags, e)
-        end
+      e.kind == :bad_request and files != [] ->
+        converse_without(files, ctx, request, flags, e)
 
-      {:error, _} = error ->
-        error
+      is_binary(ctx.backup) ->
+        Logger.warning("Session #{ctx.session_id}: #{ctx.brain.model} failed with #{e.kind}")
+        hand_over(ctx, request, flags, "failed")
+
+      e.kind in [:not_found, :context_length] and files != [] ->
+        converse_without(files, ctx, request, flags, e)
+
+      true ->
+        failed(e)
     end
+  end
+
+  # Here the model does support tools, so its complaint is about something else.
+  defp failed(%{kind: :tools_unsupported} = e), do: {:error, %{e | kind: :bad_request}}
+  defp failed(e), do: {:error, e}
+
+  # The rest of the reply goes to the backup model: same endpoint and keys, but
+  # no thinking effort, as it may not take the other's.
+  defp hand_over(%{left_out: left_out} = ctx, request, flags, why) do
+    toast = "#{ctx.brain.model} #{why}, so #{ctx.backup} is answering."
+    send(ctx.server, {:turn, ctx.turn, {:toast, toast}})
+    brain = %{Settings.brain(ctx.settings) | "model" => ctx.backup, "effort" => nil}
+
+    ctx = %{
+      ctx
+      | settings: Map.put(ctx.settings, brain["id"], brain),
+        brain: %{ctx.brain | model: ctx.backup},
+        backup: :answering,
+        reader: ctx.reader && Attachments.reader(brain),
+        left_out: []
+    }
+
+    # It may take the files that the other model was asked without.
+    messages = if left_out == [], do: request.messages, else: history(ctx, flags.read)
+    converse(ctx, %{request | messages: messages, effort: nil}, %{flags | called: false})
   end
 
   # Asks again without `files`, and then without more of them if that fails
@@ -1535,21 +1643,27 @@ defmodule Iexcat.Voice.SessionServer do
     ctx = %{ctx | left_out: ctx.left_out ++ ids}
     request = %{request | messages: Prompt.without_files(request.messages, ids)}
 
-    with {:ok, _usage, used} = answered <- converse(ctx, request, flags) do
-      rest = request.messages |> Prompt.files() |> Enum.concat()
-      more = Enum.filter(rest, &(&1.id in used.left_out))
-      blamed = if more == [], do: files, else: Enum.filter(files, &same_kind?(&1, more))
-      :ok = Attachments.refuse(Enum.map(blamed, & &1.id), ctx.reader)
+    case converse(ctx, request, flags) do
+      # The backup answered, so this model failed without them too.
+      {:ok, _usage, used} = answered when used.reader != ctx.reader ->
+        answered
 
-      if more == [] and Enum.all?(rest, &(&1.type == :text)) do
-        names = Enum.map_join(files, ", ", & &1.name)
-        notice = "The model answered without #{names}. #{ProviderError.message(e)}"
-        send(ctx.server, {:turn, ctx.turn, {:notice, notice}})
-      end
+      {:ok, _usage, used} = answered ->
+        rest = request.messages |> Prompt.files() |> Enum.concat()
+        more = Enum.filter(rest, &(&1.id in used.left_out))
+        blamed = if more == [], do: files, else: Enum.filter(files, &same_kind?(&1, more))
+        :ok = Attachments.refuse(Enum.map(blamed, & &1.id), ctx.reader)
 
-      answered
-    else
-      _error -> {:error, e}
+        if more == [] and Enum.all?(rest, &(&1.type == :text)) do
+          names = Enum.map_join(files, ", ", & &1.name)
+          notice = "The model answered without #{names}. #{ProviderError.message(e)}"
+          send(ctx.server, {:turn, ctx.turn, {:notice, notice}})
+        end
+
+        answered
+
+      _error ->
+        {:error, e}
     end
   end
 
@@ -1564,6 +1678,7 @@ defmodule Iexcat.Voice.SessionServer do
     %{
       flags
       | rounds: flags.rounds + 1,
+        called: true,
         said: said,
         read: Enum.uniq(flags.read ++ read),
         web_round: flags.web_round or Enum.any?(calls, &(&1.name == "search_details"))
@@ -1631,10 +1746,13 @@ defmodule Iexcat.Voice.SessionServer do
           Enum.any?(feature_tools, &(&1.name in names)),
           do: {key, label}
 
-    :ok = Sessions.refuse_tools(ctx.session_id, Settings.brain(ctx.settings))
-    labels = Enum.map_join(features, " and ", &elem(&1, 1))
-    notice = "This model doesn't support tools, so #{labels} won't work in this conversation."
-    send(ctx.server, {:turn, ctx.turn, {:notice, notice}})
+    # The backup only answers now: the next reply starts with the other model.
+    if ctx.backup != :answering do
+      :ok = Sessions.refuse_tools(ctx.session_id, Settings.brain(ctx.settings))
+      labels = Enum.map_join(features, " and ", &elem(&1, 1))
+      notice = "This model doesn't support tools, so #{labels} won't work in this conversation."
+      send(ctx.server, {:turn, ctx.turn, {:notice, notice}})
+    end
 
     Enum.reduce(features, %{ctx | offered: []}, fn {key, _label}, ctx ->
       put_in(ctx.settings[key]["enabled"], false)

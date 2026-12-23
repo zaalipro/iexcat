@@ -39,7 +39,7 @@ defmodule Test.FakeBrain do
 
     * a string, streamed as one text chunk;
     * a list of deltas built with `text/1`, `tool_call/4` and `usage/2`,
-      streamed one chunk each, in order;
+      streamed one chunk each, in order. `%{error: …}` is an error in between;
     * `{:status, code, json}`, an error response with that JSON body. A
       string body is sent as it is, anything else is encoded.
   """
@@ -76,6 +76,7 @@ defmodule Test.FakeBrain do
     do: http(code, "application/json", if(is_binary(json), do: json, else: Jason.encode!(json)))
 
   defp chunk(%{usage: _} = usage), do: Map.put(usage, :choices, [])
+  defp chunk(%{error: _} = error), do: error
   defp chunk(delta), do: %{choices: [%{delta: delta}]}
 
   defp http(status, type, body) do

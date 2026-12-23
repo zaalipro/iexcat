@@ -9,7 +9,7 @@ defmodule Iexcat.Voice.SessionToolsTest do
   alias Test.{FakeBrain, FakeMcp}
 
   @question "What is two plus two?"
-  @memory_tools ["save_memory", "update_notes"]
+  @memory_tools ["save_memory", "forget_memory", "update_notes"]
   @search_tools ["web_search", "search_details"]
   @unsupported {:status, 400, %{"error" => %{"message" => "tools are not supported"}}}
 
@@ -50,14 +50,16 @@ defmodule Iexcat.Voice.SessionToolsTest do
     # skip a save the user had just asked for.
     assert last_message(body) == %{"role" => "user", "content" => @question}
 
+    assert [_, note] = String.split(system(body), "\n\n## Right now\n")
+    assert note =~ ~r/^The user's date and time: [A-Z][a-z]+day, [\d-]{10}, \d\d:\d\d \(UTC\)\. /
+
     assert String.ends_with?(
-             system(body),
-             "\n\n## Right now\nToday is #{Date.utc_today()} (UTC). Searches still running: " <>
-               "none. Finished but not told to the user yet: none."
+             note,
+             " Searches still running: none. Finished but not told to the user yet: none."
            )
   end
 
-  test "search off adds the off rule and no note", %{session: session} do
+  test "search off adds the off rule, and the note is the time alone", %{session: session} do
     put_search(FakeMcp.start(:mcp, []), ["th-1"])
     :ok = Settings.put(["search", "enabled"], false)
     pid = start_session(session)
@@ -67,7 +69,7 @@ defmodule Iexcat.Voice.SessionToolsTest do
     assert tool_names(body) == @memory_tools
     assert system(body) =~ "Web search is off or not set up"
     refute system(body) =~ "call web_search"
-    refute system(body) =~ "## Right now"
+    assert system(body) =~ ~r/## Right now\nThe user's date and time: .+ \(UTC\)\.$/
     assert last_message(body) == %{"role" => "user", "content" => @question}
 
     # A model that refuses tools turns off only what was offered.
@@ -226,7 +228,7 @@ defmodule Iexcat.Voice.SessionToolsTest do
     assert tool_names(retry) == @memory_tools ++ @search_tools
     assert system(retry) == system(body)
     assert last_message(retry) == last_message(body)
-    assert system(retry) =~ "## Right now\nToday is "
+    assert system(retry) =~ "## Right now\nThe user's date and time: "
     answer_and_end(pid, 2, "Four.")
   end
 

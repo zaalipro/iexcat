@@ -32,7 +32,7 @@ defmodule IexcatWeb.AppLive do
   import IexcatWeb.AttachmentComponents
   import IexcatWeb.WorkspaceComponents
 
-  alias Iexcat.{Attachments, Auth, Catalog, Projects, Searches, Sessions, Settings}
+  alias Iexcat.{Attachments, Auth, Catalog, Clock, Projects, Searches, Sessions, Settings}
   alias Iexcat.Providers.Groq
   alias IexcatWeb.Activity
 
@@ -62,6 +62,7 @@ defmodule IexcatWeb.AppLive do
 
     params = get_connect_params(socket) || %{}
     utc_offset = utc_offset(params)
+    set_time_zone(params["time_zone"])
 
     {:ok,
      socket
@@ -126,6 +127,13 @@ defmodule IexcatWeb.AppLive do
        auto_upload: true,
        progress: &uploaded/3
      )}
+  end
+
+  # The first browser sets the time zone. After that, only Settings does.
+  defp set_time_zone(name) do
+    if is_binary(name) and Settings.get()["clock"]["time_zone"] == nil do
+      if zone = Clock.zone(name), do: Settings.put(["clock", "time_zone"], zone)
+    end
   end
 
   # The server address shown read-only in Settings → Access.
