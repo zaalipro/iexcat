@@ -38,6 +38,7 @@ defmodule IexcatWeb.Router do
 
     live_session :app, on_mount: {IexcatWeb.Plugs.RequireAuth, :require_auth} do
       live "/", AppLive, :index
+      live "/start", AppLive, :start
       live "/s/:session_id", AppLive, :session
       live "/settings", AppLive, :settings
     end

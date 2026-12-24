@@ -53,6 +53,7 @@ defmodule IexcatWeb.AppLive do
   defp current_path(%{"session_id" => id}, _action), do: ~p"/s/#{id}"
   defp current_path(_params, :settings), do: ~p"/settings"
   defp current_path(_params, :index), do: ~p"/"
+  defp current_path(_params, :start), do: ~p"/start"
 
   defp mount_page(session, socket) do
     if connected?(socket) do
@@ -72,6 +73,8 @@ defmodule IexcatWeb.AppLive do
        project: nil,
        sessions: [],
        session: nil,
+       # The start page's conversations, nil while one is open.
+       recent: nil,
        notes: "",
        memory: "",
        transcript: [],
@@ -157,12 +160,18 @@ defmodule IexcatWeb.AppLive do
     end
   end
 
+  # Where closing a conversation leads: the recent ones and a new one.
+  def handle_params(_params, _uri, %{assigns: %{live_action: :start}} = socket),
+    do: {:noreply, socket |> refresh_shell() |> close_session()}
+
   def handle_params(_params, _uri, %{assigns: %{live_action: :settings}} = socket) do
     socket = refresh_shell(socket)
 
     socket =
       case {socket.assigns.session, Sessions.latest_session()} do
         {nil, nil} -> close_session(socket)
+        # Opened from the start page, which stays behind it.
+        {nil, _latest} when is_list(socket.assigns.recent) -> socket
         {nil, latest} -> open_session(socket, latest)
         {_current, _} -> socket
       end
@@ -200,6 +209,17 @@ defmodule IexcatWeb.AppLive do
 
   def handle_event("new_session", _params, %{assigns: %{project: %{} = project}} = socket) do
     {:noreply, new_session(socket, project)}
+  end
+
+  # On the start page no project is open: the one used last gets it.
+  def handle_event("new_session", _params, socket) do
+    last = Sessions.latest_session() || List.first(Projects.list_projects())
+
+    case last do
+      nil -> {:noreply, sync(socket)}
+      %{project_id: id} -> handle_event("new_session", %{"project_id" => id}, socket)
+      %{id: id} -> handle_event("new_session", %{"project_id" => id}, socket)
+    end
   end
 
   def handle_event("select_session", %{"id" => id}, socket) do
@@ -437,6 +457,9 @@ defmodule IexcatWeb.AppLive do
     end
   end
 
+  # Sent just before the conversation was closed.
+  def handle_info({:state, _state}, %{assigns: %{session: nil}} = socket), do: {:noreply, socket}
+
   def handle_info({:state, state}, socket) when state in @orb_states do
     chat_open = state == :chatting or (state == :idle and socket.assigns.chat_open)
 
@@ -625,7 +648,7 @@ defmodule IexcatWeb.AppLive do
   # the rail and the open session's title and project name. When the open
   # session is gone, opens another (reopen/2).
   defp sync(%{assigns: %{session: nil}} = socket),
-    do: assign(socket, projects: Projects.list_projects())
+    do: assign(socket, projects: Projects.list_projects(), recent: Sessions.recent_sessions())
 
   defp sync(%{assigns: %{session: current}} = socket) do
     projects = Projects.list_projects()
@@ -800,6 +823,7 @@ defmodule IexcatWeb.AppLive do
       project: project,
       session: session,
       sessions: Sessions.list_sessions(project.id),
+      recent: nil,
       notes: Projects.read_notes(project),
       memory: Projects.read_memory(project),
       transcript: Sessions.transcript(session.id),
@@ -821,6 +845,7 @@ defmodule IexcatWeb.AppLive do
             reading: nil,
             toast: nil,
             chat_open: false,
+            chat_progress: "",
             attach_error: nil,
             renaming: nil
           )
@@ -837,6 +862,7 @@ defmodule IexcatWeb.AppLive do
       project: nil,
       session: nil,
       sessions: [],
+      recent: Sessions.recent_sessions(),
       notes: "",
       memory: "",
       transcript: [],
@@ -847,6 +873,8 @@ defmodule IexcatWeb.AppLive do
       saying: [],
       orb_state: :idle,
       caption: nil,
+      chat_open: false,
+      chat_progress: "",
       renaming: nil,
       page_title: nil
     )

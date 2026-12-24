@@ -457,6 +457,19 @@ button { cursor: pointer }
 .empty { display: flex; flex-direction: column; align-items: center; text-align: center; width: min(360px, 100%); margin-top: 4px }
 .empty h2 { font-size: 20px; font-weight: 600; letter-spacing: -.01em }
 .np-form { width: 100%; margin-top: 16px }
+
+/* the start page: no conversation is open, so the orb only rests here */
+.no-session #orb { pointer-events: none; flex: none }
+.no-session .c-mid { justify-content: safe center; overflow-y: auto }
+.app .core:has(~ .start-page) #orb { width: 150px }
+.start-page { display: flex; flex-direction: column; align-items: center; gap: 26px; width: min(400px, 100%); margin-top: 6px }
+.start-page nav { width: 100% }
+.start-page h2 { color: var(--faint); font-size: 13px; font-weight: 400; padding: 0 12px 4px }
+.recent { display: flex; align-items: baseline; gap: 12px; width: 100%; background: none; border: 0; border-radius: 12px; padding: 9px 12px; text-align: left; font-size: 15px; cursor: pointer; transition: background .15s }
+.recent:hover { background: var(--raise) }
+.recent b { flex: 1; min-width: 0; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.recent small { max-width: 35%; color: var(--muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.recent time { flex: none; color: var(--faint); font-size: 13px }
 .np-row { display: flex; gap: 8px }
 .field { display: block; width: 100%; min-width: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 11px 12px; color: var(--text) }
 .field::placeholder { color: var(--muted) }
@@ -717,13 +730,14 @@ button { cursor: pointer }
 
   .p-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; padding: calc(30px + env(safe-area-inset-top)) 22px 0 }
   .p-title { min-width: 0 }
-  .proj-btn { background: none; border: 0; font-weight: 600; font-size: 17px; line-height: 1.25; display: flex; align-items: center; gap: 6px; cursor: pointer; text-align: left; padding: 0 }
+  .proj-btn { overflow-wrap: anywhere; background: none; border: 0; font-weight: 600; font-size: 17px; line-height: 1.25; display: flex; align-items: center; gap: 6px; cursor: pointer; text-align: left; padding: 0 }
   .proj-btn svg { width: 14px; height: 14px; color: var(--muted); flex: none }
   .sess-name { display: block; width: 100%; background: none; border: 0; padding: 0; color: var(--muted); font-size: 16px; line-height: 1.3; margin-top: 3px; text-overflow: ellipsis; border-radius: 4px }
   .sess-name:focus { outline: none; color: var(--text); box-shadow: 0 1px 0 var(--line-hi) }
   .p-icons { display: flex; gap: 10px }
   .p-top .icon-btn { width: 42px; height: 42px }
   .p-top .icon-btn svg { width: 18px; height: 18px }
+  @media (max-width: 359.98px) { .p-icons { gap: 4px } .p-top .icon-btn { width: 38px; height: 38px } }
 
   .c-mid { padding: 0 22px }
   .c-mid #orb { width: 84%; max-width: min(440px, 52dvh) }

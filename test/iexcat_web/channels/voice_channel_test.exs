@@ -439,6 +439,36 @@ defmodule IexcatWeb.VoiceChannelTest do
     assert_receive {:DOWN, ^ref, :process, _, {:shutdown, :taken_over}}
   end
 
+  test "a typed answer is written to its end when its page leaves, and a page that comes back finds it",
+       %{socket: socket, topic: topic, session: session} do
+    fake_brain()
+
+    for {question, n} <- [{"One", 1}, {"Two", 2}] do
+      {:ok, %{state: "idle"}, channel} = join(socket, VoiceChannel, topic)
+      ref = push(channel, "text", %{"text" => question})
+      assert_reply ref, :ok, %{}, 1_000
+      assert_receive {:brain_request, ^n, _body}, 5_000
+
+      Process.unlink(channel.channel_pid)
+      ref = Process.monitor(channel.channel_pid)
+      leave(channel)
+      assert_receive {:DOWN, ^ref, :process, _, _}
+
+      if n == 2 do
+        {:ok, %{state: "chatting"}, back} = join(socket, VoiceChannel, topic)
+        Process.unlink(back.channel_pid)
+      end
+
+      Phoenix.PubSub.subscribe(Iexcat.PubSub, "session:#{session.id}")
+      :ok = FakeBrain.answer(n, "Answer #{n}.")
+      assert_receive {:state, :idle}, 5_000
+      Phoenix.PubSub.unsubscribe(Iexcat.PubSub, "session:#{session.id}")
+    end
+
+    assert ["One", "Answer 1.", "Two", "Answer 2."] =
+             Enum.map(Sessions.transcript(session.id), & &1.content)
+  end
+
   # The talk screen follows the session process: a page that mounts while the
   # session is live learns its state when the client attaches, and the
   # session goes idle when its client goes away (mic denied, page closed).

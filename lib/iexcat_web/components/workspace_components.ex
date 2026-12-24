@@ -125,6 +125,59 @@ defmodule IexcatWeb.WorkspaceComponents do
     """
   end
 
+  ## Leaving a conversation
+
+  attr :suffix, :string, default: ""
+
+  def session_buttons(assigns) do
+    ~H"""
+    <button
+      class="icon-btn"
+      id={"start-session#{@suffix}"}
+      phx-click="new_session"
+      aria-label="New session"
+      title="New session"
+    >
+      <.icon name="hero-plus" class="size-4" />
+    </button>
+    <.link
+      patch={~p"/start"}
+      class="icon-btn"
+      id={"close-session#{@suffix}"}
+      aria-label="Close conversation"
+      title="Close conversation"
+    >
+      <.icon name="hero-x-mark" class="size-4" />
+    </.link>
+    """
+  end
+
+  attr :recent, :list, required: true
+  attr :projects, :list, required: true
+
+  @doc "Shown when no conversation is open."
+  def start_page(assigns) do
+    ~H"""
+    <div class="start-page" id="start-page" phx-mounted={close_sheets()}>
+      <button class="primary" id="start-new-session" phx-click="new_session">New session</button>
+      <nav :if={@recent != []} aria-label="Recent conversations">
+        <h2>Recent</h2>
+        <button
+          :for={s <- @recent}
+          class="recent"
+          id={"recent-#{s.id}"}
+          phx-click="select_session"
+          phx-value-id={s.id}
+        >
+          <b>{s.title}</b>
+          <small :if={length(@projects) > 1}>{s.project.name}</small>
+          <time>{when_label(s, nil)}</time>
+        </button>
+      </nav>
+    </div>
+    """
+  end
+
   ## Phone top bar and projects sheet (below 1024 px)
 
   attr :project, :any, required: true
@@ -175,6 +228,7 @@ defmodule IexcatWeb.WorkspaceComponents do
         >
           <.glyph name="transcript" />
         </button>
+        <.session_buttons suffix="-phone" />
       </div>
     </header>
     """

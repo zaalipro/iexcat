@@ -293,7 +293,7 @@ defmodule IexcatWeb.SettingsBrainTest do
 
     view |> element("#settings-backdrop") |> render_click()
 
-    assert_patch(view, ~p"/")
+    assert_patch(view, ~p"/start")
     refute has_element?(view, "#settings-panel")
   end
 end

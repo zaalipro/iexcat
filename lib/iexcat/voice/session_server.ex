@@ -247,6 +247,12 @@ defmodule Iexcat.Voice.SessionServer do
   def handle_call({:attach, pid}, _from, %{channel: pid} = s),
     do: {:reply, %{state: s.state, turn: s.turn}, broadcast_state(s)}
 
+  # The page came back to a typed answer that went on without it.
+  def handle_call({:attach, pid}, _from, %{channel: nil, state: :chatting} = s) do
+    s = %{s | channel: pid, channel_ref: Process.monitor(pid)} |> schedule_idle()
+    {:reply, %{state: s.state, turn: s.turn}, broadcast_state(s)}
+  end
+
   # The new channel never got the earlier audio, so an answer being read out
   # was lost unless its first sentence was played. It hears no answers until
   # it starts voice itself.
@@ -486,6 +492,13 @@ defmodule Iexcat.Voice.SessionServer do
 
     {:noreply, search_ended(s, ref, result)}
   end
+
+  # The page left, but a typed answer is still written to its end.
+  def handle_info(
+        {:DOWN, ref, :process, _pid, _reason},
+        %{channel_ref: ref, state: :chatting} = s
+      ),
+      do: {:noreply, schedule_idle(%{s | channel: nil, channel_ref: nil, voice: false})}
 
   # Nobody is listening any more: the session is idle until a client starts
   # it again (the voice client does so itself when it rejoins after a drop).

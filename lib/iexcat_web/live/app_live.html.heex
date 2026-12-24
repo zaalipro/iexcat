@@ -60,6 +60,7 @@
           </form>
           <small>{@project.name}</small>
         </div>
+        <.session_buttons :if={@session} />
         <button
           :if={@session}
           class="icon-btn"
@@ -159,12 +160,16 @@
             <% end %>
           </div>
           <p id="voice-note" class="voice-note" phx-update="ignore" role="status"></p>
-        <% else %>
-          <div class="empty" id="empty-state">
-            <h2>Create your first project</h2>
-            <.new_project_form id="new-project-empty" form={@project_form} button="Create" />
-          </div>
         <% end %>
+        <div :if={@projects == []} class="empty" id="empty-state">
+          <h2>Create your first project</h2>
+          <.new_project_form id="new-project-empty" form={@project_form} button="Create" />
+        </div>
+        <.start_page
+          :if={@session == nil and @projects != []}
+          recent={@recent}
+          projects={@projects}
+        />
       </div>
 
       <div id="toast" class={["mem-toast", @toast && @toast.on && "on"]} role="status">
@@ -438,7 +443,7 @@
     <%!-- Takes the click beside Settings, so it can't also start the microphone. --%>
     <.link
       :if={@live_action == :settings}
-      patch={if @session, do: ~p"/s/#{@session.id}", else: ~p"/"}
+      patch={if @session, do: ~p"/s/#{@session.id}", else: ~p"/start"}
       id="settings-backdrop"
       class="settings-backdrop"
       aria-hidden="true"
@@ -451,7 +456,7 @@
       settings={@settings}
       speaker={@device["speaker"]}
       host={@host}
-      close_to={if @session, do: ~p"/s/#{@session.id}", else: ~p"/"}
+      close_to={if @session, do: ~p"/s/#{@session.id}", else: ~p"/start"}
     />
   </div>
 </Layouts.app>

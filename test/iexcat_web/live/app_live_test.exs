@@ -65,6 +65,92 @@ defmodule IexcatWeb.AppLiveTest do
     refute has_element?(view, "#empty-state")
   end
 
+  test "closing a conversation leads to the recent ones and a new one", %{conn: conn} do
+    {_project, older} = project_with_session("Alpha")
+    {:ok, _} = Sessions.add_message(older.id, %{role: "user", content: "Hello"})
+    {beta, session} = project_with_session("Beta")
+    {:ok, _} = Sessions.add_message(session.id, %{role: "user", content: "Hello"})
+    {:ok, unused} = Sessions.create_session(beta.id)
+
+    {:ok, view, _html} = live(conn, ~p"/s/#{session.id}")
+    assert has_element?(view, "#close-session-phone")
+    view |> element("#close-session") |> render_click()
+    assert_patch(view, ~p"/start")
+
+    assert has_element?(view, "#start-page #recent-#{session.id}", "Beta")
+    assert has_element?(view, "#start-page #recent-#{older.id}", "Alpha")
+    refute has_element?(view, "#recent-#{unused.id}")
+
+    for id <- ~w(empty-state close-session close-session-phone start-session composer),
+        do: refute(has_element?(view, "##{id}"))
+
+    # Settings opens over it and closes to it.
+    view |> element("#rail-settings") |> render_click()
+    assert has_element?(view, "#start-page")
+    view |> element("#settings-backdrop") |> render_click()
+    assert_patch(view, ~p"/start")
+
+    view |> element("#recent-#{older.id}") |> render_click()
+    assert_patch(view, ~p"/s/#{older.id}")
+    refute has_element?(view, "#start-page")
+  end
+
+  test "a conversation closed during its answer leaves nothing of it on the next screens", %{
+    conn: conn
+  } do
+    {_project, session} = project_with_session("Alpha")
+    {:ok, _} = Sessions.add_message(session.id, %{role: "user", content: "Hello"})
+    {:ok, other} = Sessions.create_session(session.project_id)
+    {:ok, view, _html} = live(conn, ~p"/s/#{session.id}")
+
+    answering = fn ->
+      send(view.pid, {:state, :chatting})
+      send(view.pid, {:text_delta, session.id, "Half an ans"})
+      assert has_element?(view, "#chat-progress", "Half an ans")
+    end
+
+    answering.()
+    view |> element("#close-session") |> render_click()
+    refute has_element?(view, ".chat-open")
+
+    # Sent before the page stopped listening to that conversation.
+    send(view.pid, {:state, :speaking})
+    assert has_element?(view, "#orb[data-state=idle]")
+
+    view |> element("#recent-#{session.id}") |> render_click()
+    refute has_element?(view, "#p-transcript", "Half an ans")
+
+    answering.()
+    view |> element("#rail #session-#{other.id}") |> render_click()
+    refute has_element?(view, "#p-transcript", "Half an ans")
+  end
+
+  test "New session is in the header, and on the start page for the project used last", %{
+    conn: conn
+  } do
+    {_alpha, _} = project_with_session("Alpha")
+    {beta, session} = project_with_session("Beta")
+    {:ok, _} = Sessions.add_message(session.id, %{role: "user", content: "Hello"})
+    {:ok, view, _html} = live(conn, ~p"/s/#{session.id}")
+
+    view |> element("#start-session") |> render_click()
+    assert [first] = Sessions.list_sessions(beta.id) -- [Sessions.get_session(session.id)]
+    assert_patch(view, ~p"/s/#{first.id}")
+    {:ok, _} = Sessions.add_message(first.id, %{role: "user", content: "Hello"})
+
+    {:ok, view, _html} = live(conn, ~p"/start")
+    view |> element("#start-new-session") |> render_click()
+    [newest | _] = Enum.sort_by(Sessions.list_sessions(beta.id), & &1.id, :desc)
+    assert newest.id > first.id
+    assert_patch(view, ~p"/s/#{newest.id}")
+  end
+
+  test "the start page without projects asks for the first one", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/start")
+    assert has_element?(view, "#empty-state #new-project-empty")
+    refute has_element?(view, "#start-page")
+  end
+
   test "a session offers a text composer without requiring voice setup", %{conn: conn} do
     {_project, session} = project_with_session("Chat")
     {:ok, view, _} = live(conn, ~p"/s/#{session.id}")

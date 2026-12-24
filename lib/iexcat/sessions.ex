@@ -188,6 +188,18 @@ defmodule Iexcat.Sessions do
   defp workspace_changed,
     do: Phoenix.PubSub.broadcast(Iexcat.PubSub, "workspace", {:workspace_changed})
 
+  @doc "The newest conversations of all projects, with their project. Sessions nobody spoke in are left out."
+  @spec recent_sessions(pos_integer()) :: [Session.t()]
+  def recent_sessions(limit \\ 5) do
+    from(s in Session,
+      where: s.id in subquery(from(m in Message, select: m.session_id)),
+      order_by: [desc: s.updated_at, desc: s.id],
+      limit: ^limit,
+      preload: :project
+    )
+    |> Repo.all()
+  end
+
   @doc "The most recently updated session across all projects."
   @spec latest_session() :: Session.t() | nil
   def latest_session do

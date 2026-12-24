@@ -67,6 +67,9 @@ topbar.config({barColors: {0: "#EC4E14"}, shadowColor: "rgba(0, 0, 0, .3)"})
 window.addEventListener("phx:page-loading-start", _info => topbar.show(300))
 window.addEventListener("phx:page-loading-stop", _info => topbar.hide())
 
+// Fields save when they lose the focus. Back would take the field away before that.
+window.addEventListener("phx:navigate", ({detail}) => { if (detail.pop) document.activeElement?.blur() })
+
 // connect if there are any LiveViews on the page
 liveSocket.connect()
 

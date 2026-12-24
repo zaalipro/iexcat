@@ -202,3 +202,12 @@ test("the searches' buttons work in the right pane, outside the hook's element",
   // A focused button would take Space, the push-to-talk key.
   assert.equal(blurred, 3)
 })
+
+test("leaving a conversation while voice starts gives the microphone back", () => {
+  let closed = 0
+  const {hook} = playing({mode: "continuous", started: false, state: "idle", channel: {leave() {}}, closeAudio() { closed++; this.mode = null }})
+  hook.leave()
+  assert.equal(closed, 1)
+  hook.leave()
+  assert.equal(closed, 1)
+})
