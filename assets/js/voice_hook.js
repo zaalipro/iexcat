@@ -44,7 +44,7 @@ export const Voice = {
     document.addEventListener("click", e => {
       // A pointer-focused button would eat Space, the push-to-talk key: Play would start
       // continuous recording on keyup, and a search's button would be clicked again.
-      if (e.detail > 0) e.target.closest("#orb, #pause, #mute, #start-session, #new-session, #device-toggle, #attach, #attachments button, #search-bar, #search-progress button, #p-transcript button")?.blur()
+      if (e.detail > 0) e.target.closest("#orb, #pause, #mute, .icon-btn, .rail button, .tabs button, #chat-send, #device-toggle, #attach, #attachments button, #search-bar, #search-progress button, #p-transcript button")?.blur()
       if (e.target.closest("#orb")) this.tap()
       else if (e.target.closest("#mute")) this.toggleMute()
       else if (e.target.closest("#pause")) this.toggleVoice()
@@ -652,8 +652,8 @@ export const Voice = {
 
   echoHint(stream) {
     if (this.settings.echo_hint || !matchMedia("(min-width: 1024px)").matches) return
-    this.pushEvent("echo_hint_seen", {}, () => {})
     if (/head(set|phone)|earphone|airpods|buds/i.test(stream.getAudioTracks()[0]?.label)) return
+    this.pushEvent("echo_hint_seen", {}, () => {})
     this.note(ECHO_HINT, 8000)
   },
 }

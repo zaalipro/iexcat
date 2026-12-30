@@ -175,6 +175,26 @@ defmodule Iexcat.Voice.SessionFilesTest do
     assert [%{attachments: [%{refused_by: nil}]}] = rows(sid, "user")
   end
 
+  # The endpoint took the request, files and all, and failed while answering.
+  # That may pass, or be its way to refuse them.
+  test "an error in the middle of the stream leaves the files out of that answer only",
+       %{session: session, sid: sid} do
+    {:ok, _} = Attachments.add(sid, "cat.png", @png)
+    pid = start_session(session)
+    :ok = SessionServer.text(pid, "What is this?", false)
+    assert [[@image, _]] = user_content(1)
+    :ok = FakeBrain.answer(1, [%{error: %{message: "Overloaded"}}])
+    assert user_content(2) == [@unseen <> "\n\nWhat is this?"]
+    answer_and_end(pid, 2, "I can't see it.")
+    assert_receive {:session_event, {:error, text}}
+    assert text =~ "answered without cat.png."
+    assert text =~ "Overloaded"
+    assert [%{attachments: [%{refused_by: nil}]}] = rows(sid, "user")
+
+    :ok = SessionServer.text(pid, "And now?", false)
+    assert [[@image, _], "And now?"] = user_content(3)
+  end
+
   defp text(text), do: %{"type" => "text", "text" => text}
 
   # What the user's messages in Brain request `n` say.

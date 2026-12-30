@@ -87,6 +87,10 @@ IMAGE="${IMAGE:-$DEFAULT_IMAGE}"
 SECRET_KEY_BASE="$(env_get SECRET_KEY_BASE)"
 SECRET_KEY_BASE="${SECRET_KEY_BASE:-$(openssl rand -base64 48 | tr -d '\n')}"
 ENCRYPTION_KEY="$(env_get IEXCAT_ENCRYPTION_KEY)"
+# A new key would make every stored provider key unreadable.
+if [ -z "$ENCRYPTION_KEY" ] && grep -qs '^IEXCAT_ENCRYPTION_KEY=' .env; then
+  die "Could not read IEXCAT_ENCRYPTION_KEY from $DIR/.env. Its value must be in single quotes, as the installer writes it."
+fi
 ENCRYPTION_KEY="${ENCRYPTION_KEY:-$(openssl rand -base64 32 | tr -d '\n')}"
 PASSWORD_HASH="$(env_get IEXCAT_PASSWORD_HASH)"
 

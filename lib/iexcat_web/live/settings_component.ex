@@ -415,11 +415,14 @@ defmodule IexcatWeb.SettingsComponent do
 
   # Signs every cookie out, then this device straight back in: the form below
   # posts a short-lived token for the new generation to AuthController.renew.
-  def handle_event("sign_out_others", _params, socket) do
+  # Once: a second click would sign this device out too.
+  def handle_event("sign_out_others", _params, %{assigns: %{renew_token: nil}} = socket) do
     :ok = Auth.rotate_generation()
     token = Phoenix.Token.sign(IexcatWeb.Endpoint, "renew", Auth.generation())
     {:noreply, assign(socket, renew_token: token)}
   end
+
+  def handle_event("sign_out_others", _params, socket), do: {:noreply, socket}
 
   ## Async results
 
@@ -1446,7 +1449,13 @@ defmodule IexcatWeb.SettingsComponent do
         </div>
 
         <%!-- Ears --%>
-        <form class="st" id="ears-form" phx-change="save" phx-target={@myself}>
+        <form
+          class="st"
+          id="ears-form"
+          phx-change="save"
+          phx-auto-recover="ignore"
+          phx-target={@myself}
+        >
           <div class="st-h">
             <h3>Ears</h3><span>Turns your voice into text</span>
           </div>
@@ -1481,7 +1490,13 @@ defmodule IexcatWeb.SettingsComponent do
         </form>
 
         <%!-- Turn detection --%>
-        <form class="st" id="turn-form" phx-change="save" phx-target={@myself}>
+        <form
+          class="st"
+          id="turn-form"
+          phx-change="save"
+          phx-auto-recover="ignore"
+          phx-target={@myself}
+        >
           <div class="st-h">
             <h3>Turn detection</h3><span>Silero, runs on your device</span>
           </div>
@@ -1606,7 +1621,7 @@ defmodule IexcatWeb.SettingsComponent do
               Add provider
             </button>
           </div>
-          <form id="brain-form" phx-change="save" phx-target={@myself}>
+          <form id="brain-form" phx-change="save" phx-auto-recover="ignore" phx-target={@myself}>
             <div class="f">
               <label for="brain-name">Name</label>
               <input
@@ -1675,7 +1690,13 @@ defmodule IexcatWeb.SettingsComponent do
                 myself={@myself}
               />
             </div>
-            <form class="f" id="brain-model-form" phx-change="save" phx-target={@myself}>
+            <form
+              class="f"
+              id="brain-model-form"
+              phx-change="save"
+              phx-auto-recover="ignore"
+              phx-target={@myself}
+            >
               <div class="lb with-link">
                 <label for={if @brain_models, do: "brain-model", else: "brain-custom-model"}>
                   Model
@@ -1725,13 +1746,25 @@ defmodule IexcatWeb.SettingsComponent do
             <i></i>{@brain_models_error}
           </p>
           <div class="two">
-            <form class="f" id="brain-effort-form" phx-change="save" phx-target={@myself}>
+            <form
+              class="f"
+              id="brain-effort-form"
+              phx-change="save"
+              phx-auto-recover="ignore"
+              phx-target={@myself}
+            >
               <label for="brain-effort">Thinking effort</label>
               <select class="sel" id="brain-effort" name={"s[#{@brain["id"]}][effort]"}>
                 <.options options={@efforts} selected={@brain["effort"] || ""} />
               </select>
             </form>
-            <form class="f" id="brain-backup-form" phx-change="save" phx-target={@myself}>
+            <form
+              class="f"
+              id="brain-backup-form"
+              phx-change="save"
+              phx-auto-recover="ignore"
+              phx-target={@myself}
+            >
               <label for="brain-backup">Backup model</label>
               <select
                 :if={@brain_models}
@@ -1808,7 +1841,13 @@ defmodule IexcatWeb.SettingsComponent do
         </div>
 
         <%!-- Answers --%>
-        <form class="st" id="answers-form" phx-change="save" phx-target={@myself}>
+        <form
+          class="st"
+          id="answers-form"
+          phx-change="save"
+          phx-auto-recover="ignore"
+          phx-target={@myself}
+        >
           <div class="st-h">
             <h3>Answers</h3><span>How long replies are</span>
           </div>
@@ -1830,7 +1869,7 @@ defmodule IexcatWeb.SettingsComponent do
           <div class="st-h">
             <h3>Mouth</h3><span>Turns replies into speech</span>
           </div>
-          <form id="mouth-form" phx-change="save" phx-target={@myself}>
+          <form id="mouth-form" phx-change="save" phx-auto-recover="ignore" phx-target={@myself}>
             <div class="f">
               <.seg
                 name="s[mouth][provider]"
@@ -1960,7 +1999,7 @@ defmodule IexcatWeb.SettingsComponent do
               <i></i>{elem(@voice_note, 1)}
             </p>
             <p :if={!@voice_note && @hint} class="hint" id="voice-picker-note">{@hint}</p>
-            <form id="tune-form" phx-change="save" phx-target={@myself}>
+            <form id="tune-form" phx-change="save" phx-auto-recover="ignore" phx-target={@myself}>
               <details id="tune" phx-mounted={JS.ignore_attributes("open")}>
                 <summary>Tune the voice</summary>
                 <div class="f">
@@ -2011,7 +2050,12 @@ defmodule IexcatWeb.SettingsComponent do
               </details>
             </form>
           <% else %>
-            <form id="groq-mouth-form" phx-change="save" phx-target={@myself}>
+            <form
+              id="groq-mouth-form"
+              phx-change="save"
+              phx-auto-recover="ignore"
+              phx-target={@myself}
+            >
               <div class="f">
                 <label for="groq-model">Model<span class="preview-tag">Preview</span></label>
                 <select class="sel" id="groq-model" name="s[mouth][groq_model]">
@@ -2073,7 +2117,13 @@ defmodule IexcatWeb.SettingsComponent do
         </div>
 
         <%!-- Memory and long conversations --%>
-        <form class="st" id="memory-form" phx-change="save" phx-target={@myself}>
+        <form
+          class="st"
+          id="memory-form"
+          phx-change="save"
+          phx-auto-recover="ignore"
+          phx-target={@myself}
+        >
           <div class="st-h">
             <h3>Memory and long conversations</h3>
           </div>
@@ -2143,7 +2193,7 @@ defmodule IexcatWeb.SettingsComponent do
           <div class="st-h">
             <h3>Web search</h3><span>Tavily first, then Brave Search</span>
           </div>
-          <form id="web-search-form" phx-change="save" phx-target={@myself}>
+          <form id="web-search-form" phx-change="save" phx-auto-recover="ignore" phx-target={@myself}>
             <.toggle
               id="web-search-enabled"
               name="s[search][enabled]"
@@ -2343,7 +2393,13 @@ defmodule IexcatWeb.SettingsComponent do
         </div>
 
         <%!-- Date and time --%>
-        <form class="st" id="clock-form" phx-change="save" phx-target={@myself}>
+        <form
+          class="st"
+          id="clock-form"
+          phx-change="save"
+          phx-auto-recover="ignore"
+          phx-target={@myself}
+        >
           <div class="st-h">
             <h3>Date and time</h3>
           </div>
@@ -2362,7 +2418,13 @@ defmodule IexcatWeb.SettingsComponent do
         </form>
 
         <%!-- Look --%>
-        <form class="st" id="look-form" phx-change="save" phx-target={@myself}>
+        <form
+          class="st"
+          id="look-form"
+          phx-change="save"
+          phx-auto-recover="ignore"
+          phx-target={@myself}
+        >
           <div class="st-h">
             <h3>Look</h3>
           </div>

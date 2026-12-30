@@ -10,11 +10,9 @@ defmodule Iexcat.Application do
     File.mkdir_p!(Application.fetch_env!(:iexcat, :data_dir))
 
     children = [
-      IexcatWeb.Telemetry,
       Iexcat.Repo,
       {Ecto.Migrator,
        repos: Application.fetch_env!(:iexcat, :ecto_repos), skip: skip_migrations?()},
-      {DNSCluster, query: Application.get_env(:iexcat, :dns_cluster_query) || :ignore},
       {Phoenix.PubSub, name: Iexcat.PubSub},
       # Searches still running didn't survive the restart: mark them lost
       # before any session starts. Runs synchronously and keeps no process.

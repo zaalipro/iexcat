@@ -169,6 +169,7 @@
           :if={@session == nil and @projects != []}
           recent={@recent}
           projects={@projects}
+          utc_offset={@utc_offset}
         />
       </div>
 
@@ -423,6 +424,7 @@
       project={@project}
       sessions={@sessions}
       session={@session}
+      utc_offset={@utc_offset}
       adding_project={@adding_project}
       project_form={@project_form}
       renaming={@renaming}
@@ -434,7 +436,7 @@
         id="mini-orb"
         phx-hook="Orb"
         phx-update="ignore"
-        data-state={@orb_state}
+        data-state={if @orb_state == :chatting, do: :thinking, else: @orb_state}
         data-cols="9"
       ></canvas>
       <span>{state_label(@orb_state)}</span>

@@ -32,6 +32,8 @@ export function bindShortcuts(voice, signal) {
     voice.endHold()
   }
   window.addEventListener("keydown", event => {
+    // The held key repeats: it must not scroll a list that has the focus.
+    if (held && event.repeat && event.code === held.code) return event.preventDefault()
     if (!voice.currentSession || voice.el.dataset.settingsOpen === "true" || document.hidden ||
         // A sheet left open stays marked when the window grows to a laptop's width, where nothing covers the conversation.
         (voice.el.closest(".proj-open, .side-open") && !matchMedia("(min-width: 1024px)").matches) ||

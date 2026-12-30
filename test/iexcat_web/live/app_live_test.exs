@@ -125,6 +125,25 @@ defmodule IexcatWeb.AppLiveTest do
     refute has_element?(view, "#p-transcript", "Half an ans")
   end
 
+  test "the start page names days as the browser has them" do
+    now = DateTime.utc_now()
+    session = %Sessions.Session{id: 1, title: "Late", updated_at: DateTime.add(now, -120)}
+    # Two minutes ago was yesterday for a browser one minute past its midnight.
+    to_midnight = 1440 - now.hour * 60 - now.minute
+    yesterday = Calendar.strftime(now, "%a")
+
+    for {utc_offset, label} <- [{to_midnight + 1, yesterday}, {to_midnight + 10, "Today"}] do
+      html =
+        render_component(&IexcatWeb.WorkspaceComponents.start_page/1,
+          recent: [session],
+          projects: [],
+          utc_offset: utc_offset
+        )
+
+      assert html =~ "<time>#{label}</time>"
+    end
+  end
+
   test "New session is in the header, and on the start page for the project used last", %{
     conn: conn
   } do
@@ -306,6 +325,8 @@ defmodule IexcatWeb.AppLiveTest do
     # The root opens the most recently updated session.
     assert {:error, {:live_redirect, %{to: to}}} = live(conn, ~p"/")
     assert to == ~p"/s/#{saas_session.id}"
+    # So does an address that names no session.
+    assert {:error, {:live_redirect, %{to: "/"}}} = live(conn, "/s/#{saas_session.id}x")
 
     {:ok, view, _html} = live(conn, ~p"/s/#{hooks.id}")
 

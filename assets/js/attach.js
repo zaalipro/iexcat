@@ -24,10 +24,12 @@ export const Attach = {
     }, {signal})
 
     document.addEventListener("paste", event => {
-      // Not into another field. Text copied from a document can come with a picture of itself.
+      // Not into another field. Text copied from a document can come with a picture of itself,
+      // while macOS Finder places only the copied filename(s) in text/plain alongside the file data.
       const field = event.target.closest?.("input, textarea, [contenteditable]")
       const files = [...event.clipboardData.files]
-      if (files.length === 0 || (field && field.id !== "chat-input") || event.clipboardData.types.includes("text/plain")) return
+      const hasText = event.clipboardData.types.includes("text/plain")
+      if (files.length === 0 || (field && field.id !== "chat-input") || (hasText && !isFilenameOnlyText(event.clipboardData, files))) return
       event.preventDefault()
       this.add(files)
     }, {signal})
@@ -56,7 +58,10 @@ export const Attach = {
   // The page starts afresh after a lost connection, and an upload is gone with it.
   disconnected() { this.lost = !!this.el.querySelector("[data-uploading]") },
   reconnected() {
-    if (this.lost) document.getElementById("voice-note").textContent = "The connection dropped while a file was uploading. Attach it again."
+    if (this.lost) {
+      const note = document.getElementById("voice-note")
+      if (note) note.textContent = "The connection dropped while a file was uploading. Attach it again."
+    }
     this.lost = false
   },
 
@@ -74,6 +79,18 @@ export const Attach = {
       preparing--
     }
   },
+}
+
+// Finder on macOS copies the filename(s) as text/plain alongside the file items.
+function isFilenameOnlyText(clipboardData, files) {
+  if (typeof clipboardData.getData !== "function") return false
+  if (clipboardData.types.includes("text/html") || clipboardData.types.includes("text/rtf")) return false
+  const text = clipboardData.getData("text/plain")?.trim()
+  if (!text) return false
+  // Chrome hands over a file's name decomposed, the text as Finder wrote it.
+  const lines = text.split(/\r?\n/).map(line => line.trim().normalize()).filter(Boolean)
+  const names = files.map(f => f.name.normalize())
+  return lines.length === names.length && lines.every((line, i) => line === names[i])
 }
 
 // A large picture as a JPEG that a model still reads well. Anything else, and

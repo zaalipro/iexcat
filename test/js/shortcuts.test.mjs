@@ -86,6 +86,34 @@ test("releasing during startup, losing focus or switching tabs ends a hold exact
   assert.deepEqual(calls, ["ptt", "release", "ptt", "release", "ptt", "release"])
 })
 
+test("repeats of the held key are kept from the page, which would scroll", t => {
+  const events = new AbortController()
+  const calls = []
+  globalThis.window = new EventTarget()
+  globalThis.document = new EventTarget()
+  t.after(() => {
+    events.abort()
+    delete globalThis.window
+    delete globalThis.document
+  })
+  bindShortcuts({
+    el: {...target, dataset: {}, querySelector: () => null}, currentSession: "1",
+    begin(mode) { calls.push(mode) },
+    endHold() { calls.push("release") },
+  }, events.signal)
+  const press = (type, flags) => {
+    const event = Object.assign(new Event(type, {cancelable: true}), {code: "Space", key: " "}, flags)
+    window.dispatchEvent(event)
+    return event.defaultPrevented
+  }
+  assert.equal(press("keydown", {repeat: true}), false)
+  assert.equal(press("keydown"), true)
+  assert.equal(press("keydown", {repeat: true}), true)
+  press("keyup")
+  assert.equal(press("keydown", {repeat: true}), false)
+  assert.deepEqual(calls, ["ptt", "release"])
+})
+
 test("the hold key acts in ptt-reply mode", t => {
   const events = new AbortController()
   const calls = []

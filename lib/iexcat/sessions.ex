@@ -209,32 +209,44 @@ defmodule Iexcat.Sessions do
   @doc """
   Adds a message and touches the session's `updated_at`. The first user message
   titles a session still called "New session" with its first 6 words.
+
+  An immediate transaction, as it reads before it writes: SQLite refuses at
+  once, without waiting, to let a read go on to write while another connection
+  writes.
   """
   @spec add_message(integer(), map()) :: {:ok, Message.t()} | {:error, Ecto.Changeset.t()}
   def add_message(session_id, attrs) do
-    Repo.transaction(fn ->
-      session = get_session!(session_id)
+    Repo.transaction(
+      fn ->
+        session = get_session!(session_id)
 
-      message =
-        %Message{session_id: session_id}
-        |> Message.changeset(attrs)
-        |> Repo.insert()
-        |> case do
-          {:ok, message} -> message
-          {:error, changeset} -> Repo.rollback(changeset)
-        end
+        message =
+          %Message{session_id: session_id}
+          |> Message.changeset(attrs)
+          |> Repo.insert()
+          |> case do
+            {:ok, message} -> message
+            {:error, changeset} -> Repo.rollback(changeset)
+          end
 
-      session
-      |> Ecto.Changeset.change(updated_at: DateTime.utc_now())
-      |> maybe_title(session, message)
-      |> Repo.update!()
+        session
+        |> Ecto.Changeset.change(updated_at: DateTime.utc_now())
+        |> maybe_title(session, message)
+        |> Repo.update!()
 
-      message
-    end)
+        message
+      end,
+      mode: :immediate
+    )
   end
 
   defp maybe_title(changeset, %Session{title: @default_title}, %Message{role: "user"} = m) do
-    case m.content |> to_string() |> String.split() |> Enum.take(6) |> Enum.join(" ") do
+    case m.content
+         |> to_string()
+         |> String.split()
+         |> Enum.take(6)
+         |> Enum.join(" ")
+         |> String.slice(0, 80) do
       "" -> changeset
       title -> Ecto.Changeset.put_change(changeset, :title, title)
     end

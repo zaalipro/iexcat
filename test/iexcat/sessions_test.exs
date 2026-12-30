@@ -93,6 +93,13 @@ defmodule Iexcat.SessionsTest do
     assert :ok = Sessions.delete_session(session)
   end
 
+  test "a first message without spaces gives a title of 80 characters", %{project: project} do
+    {:ok, session} = Sessions.create_session(project.id)
+    address = "https://example.com/" <> String.duplicate("a", 300)
+    {:ok, _} = Sessions.add_message(session.id, %{role: "user", content: address})
+    assert Sessions.get_session!(session.id).title == String.slice(address, 0, 80)
+  end
+
   test "first user message titles the session", %{project: project} do
     {:ok, session} = Sessions.create_session(project.id)
     assert session.title == "New session"

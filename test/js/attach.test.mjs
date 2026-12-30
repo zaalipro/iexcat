@@ -73,6 +73,55 @@ test("a pasted screenshot is uploaded, but not text, nor into another field", as
   assert.deepEqual(uploads, [["files", ["image.png"]], ["files", ["image.png"]]])
 })
 
+test("Finder-copied files whose text/plain only matches filenames are uploaded, while document text+image is skipped", async t => {
+  const {uploads, settled} = composer(t)
+  const pasteWithText = (files, types, plainText) => {
+    const event = new Event("paste", {cancelable: true})
+    Object.assign(event, {
+      clipboardData: {
+        types,
+        files,
+        getData: type => (type === "text/plain" ? plainText : ""),
+      },
+    })
+    Object.defineProperty(event, "target", {value: {closest: () => ({id: "chat-input"})}})
+    document.dispatchEvent(event)
+    return event.defaultPrevented
+  }
+
+  // Finder single image: text/plain is just the filename.
+  assert.equal(
+    pasteWithText([file("photo.png", "image/png")], ["text/plain", "Files"], "photo.png"),
+    true
+  )
+  // Finder multiple files: text/plain is newline-separated filenames.
+  assert.equal(
+    pasteWithText(
+      [file("a.png", "image/png"), file("b.pdf", "application/pdf")],
+      ["text/plain", "Files"],
+      "a.png\nb.pdf"
+    ),
+    true
+  )
+  // An accented name: the file's is decomposed, the text's is not.
+  assert.equal(
+    pasteWithText([file("Cafe\u0301.png", "image/png")], ["text/plain", "Files"], "Caf\u00e9.png"),
+    true
+  )
+  // Document text + bitmap image: text/plain does not match filename, or text/html is present.
+  assert.equal(
+    pasteWithText([file("image.png", "image/png")], ["text/plain", "Files"], "Copied paragraph"),
+    false
+  )
+  assert.equal(
+    pasteWithText([file("photo.png", "image/png")], ["text/plain", "text/html", "Files"], "photo.png"),
+    false
+  )
+
+  await settled()
+  assert.deepEqual(uploads, [["files", ["photo.png"]], ["files", ["a.png", "b.pdf"]], ["files", ["Cafe\u0301.png"]]])
+})
+
 test("files count as being attached until LiveView has them", async t => {
   const {uploads, picker, settled} = composer(t)
   picker.files = [file("a.txt", "text/plain")]

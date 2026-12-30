@@ -1665,7 +1665,9 @@ defmodule Iexcat.Voice.SessionServer do
         rest = request.messages |> Prompt.files() |> Enum.concat()
         more = Enum.filter(rest, &(&1.id in used.left_out))
         blamed = if more == [], do: files, else: Enum.filter(files, &same_kind?(&1, more))
-        :ok = Attachments.refuse(Enum.map(blamed, & &1.id), ctx.reader)
+        # An error inside the stream (no status) may be one that passes, like
+        # an overloaded provider: the files are tried again next time.
+        if e.status, do: :ok = Attachments.refuse(Enum.map(blamed, & &1.id), ctx.reader)
 
         if more == [] and Enum.all?(rest, &(&1.type == :text)) do
           names = Enum.map_join(files, ", ", & &1.name)

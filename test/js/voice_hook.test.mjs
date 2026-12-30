@@ -203,6 +203,31 @@ test("the searches' buttons work in the right pane, outside the hook's element",
   assert.equal(blurred, 3)
 })
 
+test("a button clicked with the pointer gives the focus back, so Space stays push-to-talk", t => {
+  globalThis.window = new EventTarget()
+  globalThis.document = new EventTarget()
+  const {hook} = voice({el: {dataset: {}, addEventListener() {}}})
+  t.after(() => {
+    hook.events.abort()
+    delete globalThis.window
+    delete globalThis.document
+  })
+  hook.mounted()
+  let blurred = 0
+  const click = (part, detail) => {
+    const button = {blur() { blurred++ }}
+    const event = Object.assign(new Event("click"), {detail})
+    Object.defineProperty(event, "target", {value: {closest: selector => selector.split(", ").includes(part) ? button : null}})
+    document.dispatchEvent(event)
+  }
+  // A conversation in the rail, a panel's toggle, a side tab and Send.
+  for (const part of [".rail button", ".icon-btn", ".tabs button", "#chat-send"]) click(part, 1)
+  assert.equal(blurred, 4)
+  // A key's click leaves the focus where the keyboard put it.
+  click(".rail button", 0)
+  assert.equal(blurred, 4)
+})
+
 test("leaving a conversation while voice starts gives the microphone back", () => {
   let closed = 0
   const {hook} = playing({mode: "continuous", started: false, state: "idle", channel: {leave() {}}, closeAudio() { closed++; this.mode = null }})

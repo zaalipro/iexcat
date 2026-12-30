@@ -26,12 +26,6 @@ defmodule Iexcat.Voice.Mouth do
   def max_chars(%{"mouth" => %{"provider" => "groq"}}), do: 200
   def max_chars(_settings), do: 1000
 
-  @doc "Speaks one piece of text (at most `max_chars/1`), calling `on_audio` with each PCM16 chunk."
-  @spec speak(map(), String.t(), on_audio()) :: :ok | {:error, ProviderError.t()}
-  def speak(settings, text, on_audio) do
-    with {:ok, _settings} <- speak_piece(settings, text, on_audio), do: :ok
-  end
-
   @doc "Returns the voice to use for the remaining pieces of this reply only."
   @spec speak_piece(map(), String.t(), on_audio()) :: {:ok, map()} | {:error, ProviderError.t()}
   def speak_piece(%{"mouth" => %{"provider" => "groq"} = mouth} = settings, text, on_audio) do

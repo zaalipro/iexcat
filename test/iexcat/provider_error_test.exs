@@ -40,6 +40,14 @@ defmodule Iexcat.ProviderErrorTest do
     end
   end
 
+  test "a key without the needed permission isn't called rejected" do
+    body = %{"detail" => %{"status" => "missing_permissions", "message" => "No speech_to_text"}}
+    assert %ProviderError{kind: :forbidden} = ProviderError.from_response(:elevenlabs, 401, body)
+
+    body = %{"detail" => %{"status" => "invalid_api_key", "message" => "Invalid API key"}}
+    assert %ProviderError{kind: :auth} = ProviderError.from_response(:elevenlabs, 401, body)
+  end
+
   test "a 400 with a plain or JSON body keeps its details" do
     for body <- ["Bad query", %{"error" => "Bad query"}] do
       e = ProviderError.from_response(:tavily, 400, body)

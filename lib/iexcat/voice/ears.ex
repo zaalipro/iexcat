@@ -204,9 +204,11 @@ defmodule Iexcat.Voice.Ears do
     Process.flag(:trap_exit, true)
     Process.monitor(owner)
 
+    state = %{owner: owner, stt: nil, notify: notify, error: nil, committed: []}
+
     case Keys.with_rotation("elevenlabs", keys, &open_stt(&1, opts)) do
-      {:ok, stt} -> relay(%{owner: owner, stt: stt, notify: notify, error: nil})
-      {:error, error} -> relay(%{owner: owner, stt: nil, notify: notify, error: error})
+      {:ok, stt} -> relay(%{state | stt: stt})
+      {:error, error} -> relay(%{state | error: error})
     end
   end
 
@@ -257,6 +259,10 @@ defmodule Iexcat.Voice.Ears do
       {:stt_error, error} ->
         relay(%{state | error: state.error || error})
 
+      # The socket commits by itself after about 36 s of speech, with manual commits too.
+      {:stt_committed, text} ->
+        relay(%{state | committed: [String.trim(text) | state.committed]})
+
       {:DOWN, _mon, :process, pid, _reason} when pid == state.owner ->
         if state.stt, do: ElevenLabsSTT.close(state.stt)
 
@@ -281,7 +287,11 @@ defmodule Iexcat.Voice.Ears do
   defp commit(state) do
     ElevenLabsSTT.commit(state.stt)
     deadline = System.monotonic_time(:millisecond) + @commit_timeout
-    await_commit(state, deadline)
+
+    with {:ok, last} <- await_commit(state, deadline) do
+      {:ok,
+       [last | state.committed] |> Enum.reverse() |> Enum.reject(&(&1 == "")) |> Enum.join(" ")}
+    end
   end
 
   defp await_commit(state, deadline) do

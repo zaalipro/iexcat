@@ -115,6 +115,10 @@ defmodule Iexcat.ProviderError do
       String.contains?(text, "payment_required") ->
         :forbidden
 
+      # ElevenLabs, for a restricted key without e.g. Speech to Text.
+      String.contains?(text, "missing_permissions") ->
+        :forbidden
+
       status == 401 ->
         :auth
 

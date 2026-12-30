@@ -154,6 +154,7 @@ defmodule IexcatWeb.WorkspaceComponents do
 
   attr :recent, :list, required: true
   attr :projects, :list, required: true
+  attr :utc_offset, :integer, required: true
 
   @doc "Shown when no conversation is open."
   def start_page(assigns) do
@@ -171,7 +172,7 @@ defmodule IexcatWeb.WorkspaceComponents do
         >
           <b>{s.title}</b>
           <small :if={length(@projects) > 1}>{s.project.name}</small>
-          <time>{when_label(s, nil)}</time>
+          <time>{when_label(s, nil, @utc_offset)}</time>
         </button>
       </nav>
     </div>
@@ -242,6 +243,7 @@ defmodule IexcatWeb.WorkspaceComponents do
   attr :project_form, :any, required: true
   attr :renaming, :any, default: nil
   attr :rename_form, :any, default: nil
+  attr :utc_offset, :integer, required: true
 
   # A long press on a project or session opens the same context menu as a
   # right-click on the rail.
@@ -316,7 +318,7 @@ defmodule IexcatWeb.WorkspaceComponents do
                   aria-keyshortcuts="Shift+F10"
                 >
                   {s.title}
-                  <span><.pin_mark :if={s.pinned_at} />{when_label(s, @session)}</span>
+                  <span><.pin_mark :if={s.pinned_at} />{when_label(s, @session, @utc_offset)}</span>
                 </button>
               <% end %>
             <% end %>
@@ -575,12 +577,13 @@ defmodule IexcatWeb.WorkspaceComponents do
   defp sessions_label(1), do: "1 session"
   defp sessions_label(n), do: "#{n} sessions"
 
-  defp when_label(session, current) do
+  # Days are the browser's, as in Activity. Today is read as the list is drawn.
+  defp when_label(session, current, utc_offset) do
     if current?(session, current) do
       "now"
     else
-      today = Date.utc_today()
-      date = DateTime.to_date(session.updated_at)
+      today = Activity.today(utc_offset)
+      date = session.updated_at |> DateTime.add(utc_offset, :minute) |> DateTime.to_date()
 
       cond do
         date == today -> "Today"
@@ -620,44 +623,6 @@ defmodule IexcatWeb.WorkspaceComponents do
       cx="10"
       cy="17"
       r="2"
-    /></svg>
-    """
-  end
-
-  def glyph(%{name: "pane"} = assigns) do
-    ~H"""
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect
-      x="3"
-      y="4"
-      width="18"
-      height="16"
-      rx="2.5"
-    /><path d="M15 4v16" /></svg>
-    """
-  end
-
-  def glyph(%{name: "mic"} = assigns) do
-    ~H"""
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      stroke-width="1.7"
-      stroke-linecap="round"
-      stroke-linejoin="round"
-      aria-hidden="true"
-    ><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5 11a7 7 0 0 0 14 0M12 18v3" /></svg>
-    """
-  end
-
-  def glyph(%{name: "stop"} = assigns) do
-    ~H"""
-    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect
-      x="7"
-      y="7"
-      width="10"
-      height="10"
-      rx="2.5"
     /></svg>
     """
   end

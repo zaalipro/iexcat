@@ -10,10 +10,6 @@ defmodule IexcatWeb.Router do
     plug :put_secure_browser_headers
   end
 
-  pipeline :api do
-    plug :accepts, ["json"]
-  end
-
   scope "/", IexcatWeb do
     get "/healthz", HealthController, :show
   end

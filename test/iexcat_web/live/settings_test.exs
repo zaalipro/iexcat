@@ -41,6 +41,11 @@ defmodule IexcatWeb.SettingsTest do
     assert has_element?(view, "#groq-key-form[phx-auto-recover=ignore]")
     assert has_element?(view, "#brain-key-form[phx-auto-recover=ignore]")
     assert has_element?(view, "#memory-form[phx-change=save]")
+    # A page that reconnects would send its old values again, over newer ones.
+    refute has_element?(
+             view,
+             "#settings-panel form[phx-change=save]:not([phx-auto-recover=ignore])"
+           )
   end
 
   test "autofill and submits without a key button cannot overwrite or add credentials", %{
@@ -563,6 +568,8 @@ defmodule IexcatWeb.SettingsTest do
     IexcatWeb.Endpoint.subscribe("auth:#{old_gen}")
 
     {:ok, view, _html} = live(conn, ~p"/settings")
+    view |> element("#sign-out-others") |> render_click()
+    # A double click: a second rotation would sign this device out too.
     view |> element("#sign-out-others") |> render_click()
 
     assert Auth.generation() == old_gen + 1

@@ -74,8 +74,6 @@ if config_env() == :prod do
     System.get_env("SECRET_KEY_BASE") ||
       raise "SECRET_KEY_BASE is missing. Generate one with: openssl rand -base64 48"
 
-  config :iexcat, :dns_cluster_query, System.get_env("DNS_CLUSTER_QUERY")
-
   # PHX_HOST is the domain, the public IP or localhost. The browser's origin is
   # checked against the request's own host, so all three work for sockets.
   config :iexcat, IexcatWeb.Endpoint,

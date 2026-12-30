@@ -146,8 +146,8 @@ defmodule IexcatWeb.AppLive do
 
   @impl true
   def handle_params(%{"session_id" => id}, _uri, socket) do
-    case Sessions.get_session(id) do
-      # Deleted (an old tab, a bookmark, Back): the root opens the latest one.
+    case fetch(:session, id) do
+      # Deleted (an old tab, a bookmark, Back) or not a number: the root opens the latest one.
       nil -> {:noreply, push_navigate(socket, to: ~p"/", replace: true)}
       session -> {:noreply, socket |> refresh_shell() |> open_session(session)}
     end
