@@ -74,6 +74,14 @@ if config_env() == :prod do
     System.get_env("SECRET_KEY_BASE") ||
       raise "SECRET_KEY_BASE is missing. Generate one with: openssl rand -base64 48"
 
+  # Every interface, as a container needs. Without one, behind a proxy on the
+  # same host, IEXCAT_BIND=127.0.0.1 keeps the port off the network.
+  ip =
+    case :inet.parse_address(String.to_charlist(System.get_env("IEXCAT_BIND", "::"))) do
+      {:ok, ip} -> ip
+      {:error, _} -> raise "IEXCAT_BIND must be an IP address, like 127.0.0.1"
+    end
+
   # PHX_HOST is the domain, the public IP or localhost. The browser's origin is
   # checked against the request's own host, so all three work for sockets.
   config :iexcat, IexcatWeb.Endpoint,
@@ -82,7 +90,7 @@ if config_env() == :prod do
       port: String.to_integer(System.get_env("IEXCAT_PUBLIC_PORT", "443")),
       scheme: System.get_env("PHX_SCHEME", "https")
     ],
-    http: [ip: {0, 0, 0, 0, 0, 0, 0, 0}],
+    http: [ip: ip],
     check_origin: :conn,
     secret_key_base: secret_key_base
 end

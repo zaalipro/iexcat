@@ -150,6 +150,10 @@ Then run the installer with the older `--image`. This loses the searches, the no
 
 The multi-arch image build for GitHub Actions is in [`deploy/github-actions/image.yml`](deploy/github-actions/image.yml). To turn it on, move it to `.github/workflows/image.yml` (GitHub only accepts that change from a token with the `workflow` permission, or from the web editor). It then builds `linux/amd64` and `linux/arm64` on every push: `latest` from `main`, a branch tag such as `feat-iexcat-v1` from `feat/*` branches, and `sha-<commit>` for each build. GitHub creates the package as private on the first push: make it public once (the package's settings on GitHub, "Change visibility") so installs need no login.
 
+## Without Docker
+
+A release also runs as a plain service behind a proxy on the same host: [`deploy/iexcat.service`](deploy/iexcat.service) is a systemd unit for it. It sets `IEXCAT_BIND=127.0.0.1`, so the app's port is not on the network; without that variable the app listens on every interface, as a container needs.
+
 ## Development
 
 Elixir doesn't need to be installed: `bin/dev` runs commands with the pinned OTP 28 and Elixir 1.19 toolchain (Linux x86_64).

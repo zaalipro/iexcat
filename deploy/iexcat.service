@@ -1,0 +1,34 @@
+# iexcat without Docker: a release run by systemd, behind a proxy on the same
+# host (Caddyfile.domain, with 127.0.0.1:4030 in place of app:4000).
+#
+# /opt/iexcat holds `.env` as install.sh writes it, `data`, and `current`, a
+# link to the release in use (`MIX_ENV=prod mix do assets.deploy + release`
+# on the same kind of machine, with the Dockerfile's Elixir and Erlang).
+# `data` belongs to the user `iexcat`, the rest to root.
+[Unit]
+Description=iexcat
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+User=iexcat
+Group=iexcat
+WorkingDirectory=/opt/iexcat/current
+EnvironmentFile=/opt/iexcat/.env
+Environment=PORT=4030 IEXCAT_BIND=127.0.0.1 IEXCAT_DATA_DIR=/opt/iexcat/data
+Environment=RELEASE_DISTRIBUTION=none RELEASE_TMP=/tmp LANG=C.UTF-8
+ExecStartPre=/opt/iexcat/current/bin/migrate
+ExecStart=/opt/iexcat/current/bin/server
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/iexcat/data
+
+[Install]
+WantedBy=multi-user.target
